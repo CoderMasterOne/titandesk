@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { readDir } from "@tauri-apps/plugin-fs";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import xboxIcon from "./assets/xbox.png";
 import youtubeIcon from "./assets/youtube.png";
@@ -47,6 +48,17 @@ type AppConfig = {
   musicQueue: string[];
   potPlayerPath: string;
 };
+
+type ConfirmDialog = {
+  title: string;
+  text: string;
+  okText: string;
+  onConfirm: () => void;
+};
+
+type Section = "game" | "video" | "music";
+
+const SECTION_ANGLE: Record<Section, number> = { game: 0, video: -90, music: 90 };
 
 const STORAGE_KEY = "titandesk-config";
 const VIDEO_EXTS = [".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".rmvb", ".rm", ".3gp", ".mpeg", ".mpg"];
@@ -96,7 +108,6 @@ const loadConfig = (): AppConfig => {
 
 const getFileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const getDirName = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
-
 const padNumber = (value: number) => String(value).padStart(2, "0");
 
 const formatSeek = (seconds: number) => {
@@ -116,7 +127,7 @@ const formatPosition = (seconds: number) => {
 
 const formatPlayedAt = (timestamp: number) =>
   timestamp > 0
-    ? new Date(timestamp).toLocaleString("zh-CN", {
+    ? new Date(timestamp).toLocaleString("en-US", {
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
@@ -207,7 +218,7 @@ const repairVideoDirs = async (dirs: string[]): Promise<string[]> => {
     }
 
     const oldName = getFileName(dir);
-    const tokens = Array.from(oldName.matchAll(/[\u4e00-\u9fa5]{2,}|[A-Za-z]{3,}|\d{4}/g)).map((match) => match[0]);
+    const tokens = Array.from(oldName.matchAll(/[\p{Script=Han}]{2,}|[A-Za-z]{3,}|\d{4}/gu)).map((match) => match[0]);
     try {
       const entries = await readDir(parent);
       let best: { path: string; score: number } | null = null;
@@ -226,6 +237,61 @@ const repairVideoDirs = async (dirs: string[]): Promise<string[]> => {
   return repaired;
 };
 
+const scanAllMedia = async (videoDirs: string[], musicDirs: string[]) => {
+  const videoResults = await Promise.all(videoDirs.map(scanVideoDir));
+  const musicResults = await Promise.all(musicDirs.map(scanMusicDir));
+  const videos = videoResults.every((result) => result !== null)
+    ? videoResults.flatMap((result) => result ?? [])
+    : null;
+  const music = musicResults.every((result) => result !== null)
+    ? musicResults.flatMap((result) => result ?? [])
+    : null;
+  return { videos, music };
+};
+
+const loadMediaLibrary = async (
+  videoDirs: string[],
+  musicDirs: string[],
+  history: VideoHistoryItem[],
+) => {
+  const repairedDirs = await repairVideoDirs(videoDirs);
+  const { videos, music } = await scanAllMedia(repairedDirs, musicDirs);
+  const videoHistory = await syncVideoHistory(history, videos);
+  return { repairedDirs, videos, music, videoHistory };
+};
+
+const IconShineDefs = () => (
+  <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
+    <defs>
+      <linearGradient id="shineGreen" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#9bf0b4" />
+        <stop offset="0.5" stopColor="#4caf6d" />
+        <stop offset="1" stopColor="#22643b" />
+      </linearGradient>
+      <linearGradient id="shineBlue" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#8fd8fb" />
+        <stop offset="0.5" stopColor="#38a8e8" />
+        <stop offset="1" stopColor="#14589e" />
+      </linearGradient>
+      <linearGradient id="shineCyan" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#a8e6f8" />
+        <stop offset="0.5" stopColor="#5bb3dd" />
+        <stop offset="1" stopColor="#2b6d95" />
+      </linearGradient>
+      <linearGradient id="shineFolderBack" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#7fe0f7" />
+        <stop offset="0.55" stopColor="#2aa9e6" />
+        <stop offset="1" stopColor="#1668c9" />
+      </linearGradient>
+      <linearGradient id="shineFolderFront" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#9de6ff" />
+        <stop offset="0.55" stopColor="#3fb0f0" />
+        <stop offset="1" stopColor="#1258ad" />
+      </linearGradient>
+    </defs>
+  </svg>
+);
+
 const PlayIcon = () => (
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M8 5l11 7-11 7V5z" />
@@ -238,6 +304,13 @@ const PauseIcon = () => (
   </svg>
 );
 
+const ListIcon = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M9 6h11M9 12h11M9 18h11" />
+    <path d="M4 6h.01M4 12h.01M4 18h.01" />
+  </svg>
+);
+
 const NextIcon = () => (
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M5 5l10 7-10 7V5z" />
@@ -245,47 +318,181 @@ const NextIcon = () => (
   </svg>
 );
 
+const PlusIcon = () => (
+  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+    <path d="M12 5v14M5 12h14" />
+  </svg>
+);
+
+const CloseIcon = () => (
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+    <path d="M6 6l12 12M18 6L6 18" />
+  </svg>
+);
+
+const StarIcon = ({ filled }: { filled: boolean }) => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 3.2l2.7 5.6 6.1.86-4.45 4.28 1.08 6.06L12 17.1l-5.43 2.9 1.08-6.06L3.2 9.66l6.1-.86z" />
+  </svg>
+);
+
 const ExeIcon = () => (
-  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-    <path d="M6 2h8l6 6v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z" fill="#2f8fc0" />
-    <path d="M14 2v6h6" fill="#8fd3f4" />
+  <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+    <path d="M6 2h8l6 6v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z" fill="url(#shineBlue)" />
+    <path d="M14 2v6h6" fill="#b6e8fb" />
     <text x="12" y="17" textAnchor="middle" fontSize="7" fontWeight="bold" fill="#fff" fontFamily="sans-serif">EXE</text>
   </svg>
 );
 
-const GamepadIcon = () => (
-  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M6.5 8h11a4.5 4.5 0 0 1 4.5 4.5v3a3 3 0 0 1-5.2 2l-1.4-1.5H8.6L7.2 17.5A3 3 0 0 1 2 15.5v-3A4.5 4.5 0 0 1 6.5 8z" />
-    <path d="M7.5 11.5v3M6 13h3" />
-    <path d="M16 12h.01M18.5 14h.01" />
+const SearchIcon = () => (
+  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="M16 16l4.5 4.5" />
   </svg>
 );
 
-const RefreshIcon = () => (
-  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M20 11a8 8 0 1 0-2.34 5.66" />
-    <path d="M20 4v7h-7" />
+const SettingsIcon = () => (
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+    <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.61l-1.92-3.32a.5.5 0 0 0-.59-.22l-2.39.96a7.6 7.6 0 0 0-1.62-.94L14.4 2.81a.5.5 0 0 0-.48-.41h-3.84a.5.5 0 0 0-.47.41L9.25 5.35c-.59.24-1.13.56-1.62.94L5.24 5.33a.5.5 0 0 0-.59.22L2.73 8.87a.5.5 0 0 0 .12.61l2.03 1.58c-.04.3-.06.62-.06.94s.02.64.06.94l-2.03 1.58a.5.5 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .43-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.5.5 0 0 0-.12-.61l-2.03-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z" />
   </svg>
 );
+
+const NoteIcon = () => (
+  <svg className="note-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <rect className="eq-bar" x="2.5" y="6" width="5" height="14" rx="1.6" />
+    <rect className="eq-bar" x="9.5" y="3" width="5" height="17" rx="1.6" />
+    <rect className="eq-bar" x="16.5" y="8" width="5" height="12" rx="1.6" />
+  </svg>
+);
+
+const PlaylistIcon = () => (
+  <svg className="note-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <g fill="url(#shineGreen)">
+      <rect x="2.5" y="5.5" width="10.5" height="2.1" rx="1.05" />
+      <rect x="2.5" y="10.2" width="8" height="2.1" rx="1.05" />
+      <rect x="2.5" y="14.9" width="6" height="2.1" rx="1.05" />
+      <path d="M18.2 4.2a1 1 0 0 0-.53.08l-4 1.55a1 1 0 0 0-.65.93v7.9a2.4 2.4 0 1 0 1.35 2.17V8.6l2.65-1.03v4.53a2.4 2.4 0 1 0 1.35 2.17V5.1a1 1 0 0 0-1.17-.9z" />
+    </g>
+  </svg>
+);
+
+const FolderIcon = () => (
+  <svg className="folder-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M2 6.5A1.5 1.5 0 0 1 3.5 5h5l1.8 2h9.2A1.5 1.5 0 0 1 21 8.5v10A1.5 1.5 0 0 1 19.5 20h-16A1.5 1.5 0 0 1 2 18.5z" fill="url(#shineFolderBack)" />
+    <path d="M2 9.2h20v9.3A1.5 1.5 0 0 1 20.5 20h-17A1.5 1.5 0 0 1 2 18.5z" fill="url(#shineFolderFront)" />
+    <rect x="2.9" y="9.7" width="18.2" height="1.1" rx="0.55" fill="#ffffff" fillOpacity="0.9" />
+  </svg>
+);
+
+const FilmIcon = () => (
+  <svg className="film-icon" viewBox="0 0 24 24" aria-hidden="true">
+    <defs>
+      <linearGradient id="filmHole" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0.42" stopColor="#8cc4e2" />
+        <stop offset="0.58" stopColor="#3f4f68" />
+      </linearGradient>
+    </defs>
+    <circle cx="12" cy="12" r="11" fill="url(#shineCyan)" />
+    <circle cx="12" cy="12" r="7.9" fill="#ffffff" />
+    <g fill="url(#filmHole)" stroke="#2f3d52" strokeWidth="0.35">
+      <circle cx="12" cy="7.9" r="1.6" />
+      <circle cx="8.3" cy="10.35" r="1.6" />
+      <circle cx="15.7" cy="10.35" r="1.6" />
+      <circle cx="8.9" cy="15" r="1.6" />
+      <circle cx="15.1" cy="15" r="1.6" />
+    </g>
+  </svg>
+);
+
+const ShuffleIcon = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+    <path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z" />
+  </svg>
+);
+
+const SectionLabel = ({ label }: { label: string }) => (
+  <div className="section-heading">
+    <span className="section-label">{label}</span>
+  </div>
+);
+
+const Dice = ({ section }: { section: Section }) => (
+  <div className="dice-scene" data-section={section} title={`${section.toUpperCase()} library`}>
+    <div className="dice" style={{ transform: `rotateX(-12deg) rotateY(${SECTION_ANGLE[section]}deg)` }}>
+      <div className="dice-face dice-face--front"><img src={xboxIcon} alt="" /></div>
+      <div className="dice-face dice-face--back"><PlusIcon /></div>
+      <div className="dice-face dice-face--right"><img src={youtubeIcon} alt="" /></div>
+      <div className="dice-face dice-face--left"><img src={musicIcon} alt="" /></div>
+      <div className="dice-face dice-face--top"><span className="dice-letter">T</span></div>
+      <div className="dice-face dice-face--bottom"><span className="dice-dot" /></div>
+    </div>
+  </div>
+);
+
+const MarqueeText = ({ text, className = "" }: { text: string; className?: string }) => {
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const [overflow, setOverflow] = useState(false);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const measure = () => setOverflow(host.scrollWidth > host.clientWidth + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [text]);
+
+  return (
+    <span ref={hostRef} className={`marquee-host ${className}`}>
+      {overflow ? (
+        <span className="marquee-track" style={{ animationDuration: `${Math.max(72, text.length * 3.6)}s` }}>
+          <span className="marquee-item">{text}</span>
+          <span className="marquee-item" aria-hidden="true">{text}</span>
+        </span>
+      ) : (
+        text
+      )}
+    </span>
+  );
+};
 
 function MainApp() {
   const [config, setConfig] = useState<AppConfig>(loadConfig);
-  const [activeTab, setActiveTab] = useState("game");
-  const [showSettings, setShowSettings] = useState(false);
   const [showSettingsButton, setShowSettingsButton] = useState(false);
-  const [settingsNotice, setSettingsNotice] = useState("");
-  const [newGameName, setNewGameName] = useState("");
+  const [remoteIp, setRemoteIp] = useState("");
+  const [showQr, setShowQr] = useState(false);
+  const [qrSvg, setQrSvg] = useState("");
+  const lastRemoteKey = useRef<{ key: string; time: number }>({ key: "", time: 0 });
+  const [keyboardCard, setKeyboardCard] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<Section>("game");
+  const [selectedGamePath, setSelectedGamePath] = useState<string | null>(null);
   const [gameIcons, setGameIcons] = useState<Record<string, string>>({});
-
-  // --- 音乐状态 ---
+  const [videoDurations, setVideoDurations] = useState<Record<string, number>>({});
+  const [notice, setNotice] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
+  const [showAddDialog, setShowAddDialog] = useState(false);
+  const [newGameName, setNewGameName] = useState("");
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialog | null>(null);
+  const [episodeFolder, setEpisodeFolder] = useState<VideoFolder | null>(null);
+  const [musicFolderDialog, setMusicFolderDialog] = useState<MusicFolder | null>(null);
+  const [musicSearch, setMusicSearch] = useState("");
+  const [showMusicSearch, setShowMusicSearch] = useState(false);
+  const [playingVideo, setPlayingVideo] = useState<{ path: string; startedAt: number } | null>(null);
+  const [videoPaused, setVideoPaused] = useState(false);
   const [currentSong, setCurrentSong] = useState("");
   const [musicPlaying, setMusicPlaying] = useState(false);
   const [playMode, setPlayMode] = useState<"none" | "queue" | "folder">("none");
   const [folderPlayList, setFolderPlayList] = useState<string[]>([]);
   const [folderPlayIndex, setFolderPlayIndex] = useState(0);
   const [playingMusicFolder, setPlayingMusicFolder] = useState<string | null>(null);
-  const [expandedMusicFolders, setExpandedMusicFolders] = useState<string[]>([]);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const gameStripRef = useRef<HTMLDivElement>(null);
+
+  const selectedGame = useMemo(
+    () => config.games.find((game) => game.path === selectedGamePath) ?? config.games[0] ?? null,
+    [config.games, selectedGamePath],
+  );
 
   const musicFolders = useMemo(() => {
     const groups = new Map<string, string[]>();
@@ -295,16 +502,13 @@ function MainApp() {
       if (group) group.push(songPath);
       else groups.set(dir, [songPath]);
     });
+    groups.forEach((files) =>
+      files.sort((a, b) => getFileName(a).localeCompare(getFileName(b), "en", { numeric: true })),
+    );
     return Array.from(groups, ([path, files]) => ({ path, name: getFileName(path), files })).sort((a, b) =>
-      a.name.localeCompare(b.name),
+      a.name.localeCompare(b.name, "en"),
     ) as MusicFolder[];
   }, [config.musicFiles]);
-
-  // --- 视频状态 ---
-  const [episodeFolder, setEpisodeFolder] = useState<VideoFolder | null>(null);
-  const [playingVideo, setPlayingVideo] = useState<{ path: string; startedAt: number } | null>(null);
-  const [videoPaused, setVideoPaused] = useState(false);
-  const [playbackError, setPlaybackError] = useState("");
 
   const videoFolders = useMemo(() => {
     const groups = new Map<string, VideoItem[]>();
@@ -315,15 +519,69 @@ function MainApp() {
       else groups.set(dir, [video]);
     });
     return Array.from(groups, ([path, files]) => ({ path, name: getFileName(path), files })).sort((a, b) =>
-      a.name.localeCompare(b.name),
+      a.name.localeCompare(b.name, "en"),
     );
   }, [config.videoItems]);
+
+  const filteredFolderTracks = useMemo(() => {
+    if (!musicFolderDialog) return [];
+    const keyword = musicSearch.trim().toLowerCase();
+    if (!keyword) return musicFolderDialog.files;
+    return musicFolderDialog.files.filter((path) => getFileName(path).toLowerCase().includes(keyword));
+  }, [musicFolderDialog, musicSearch]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
   }, [config]);
 
-  // 外部播放器关闭后写入播放进度
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 3600);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    const handleMouseMove = (event: MouseEvent) => {
+      setShowSettingsButton(event.clientX > window.innerWidth - 130 && event.clientY < 90);
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    return () => window.removeEventListener("mousemove", handleMouseMove);
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<string>("remote-key", (event) => {
+      const now = Date.now();
+      if (event.payload === lastRemoteKey.current.key && now - lastRemoteKey.current.time < 180) return;
+      lastRemoteKey.current = { key: event.payload, time: now };
+      if (event.payload === "Home") {
+        setConfirmDialog(null);
+        setShowAddDialog(false);
+        setEpisodeFolder(null);
+        setMusicFolderDialog(null);
+        setShowSettings(false);
+        setShowQr(false);
+        document.querySelector<HTMLElement>(".game-card")?.focus();
+        return;
+      }
+      if (event.payload === "Back") {
+        setConfirmDialog(null);
+        setShowAddDialog(false);
+        setEpisodeFolder(null);
+        setMusicFolderDialog(null);
+        setShowSettings(false);
+        setShowQr(false);
+        return;
+      }
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: event.payload, bubbles: true }));
+    }).then((dispose) => {
+      unlisten = dispose;
+    });
+    void invoke<string>("get_local_ip").then(setRemoteIp).catch(console.error);
+    void invoke<string>("get_remote_qr").then(setQrSvg).catch(console.error);
+    return () => unlisten?.();
+  }, []);
+
   useEffect(() => {
     if (!playingVideo) return;
     const timer = window.setInterval(async () => {
@@ -350,12 +608,6 @@ function MainApp() {
   }, [playingVideo]);
 
   useEffect(() => {
-    if (!playbackError) return;
-    const timer = window.setTimeout(() => setPlaybackError(""), 5000);
-    return () => window.clearTimeout(timer);
-  }, [playbackError]);
-
-  useEffect(() => {
     let cancelled = false;
     (async () => {
       const results = await Promise.all(
@@ -380,41 +632,69 @@ function MainApp() {
     };
   }, [config.games]);
 
-  // 鼠标移到右下角时才显示设置按钮
   useEffect(() => {
-    const handleMouseMove = (event: MouseEvent) => {
-      const cornerSize = 120;
-      setShowSettingsButton(
-        event.clientX > window.innerWidth - cornerSize && event.clientY > window.innerHeight - cornerSize,
-      );
+    const paths = config.videoHistory.map((item) => item.path).filter((path) => !(path in videoDurations));
+    if (paths.length === 0) return;
+    let cancelled = false;
+    const probe = document.createElement("video");
+    probe.preload = "metadata";
+    const results: Record<string, number> = {};
+    const loadOne = (index: number) => {
+      if (cancelled || index >= paths.length) {
+        if (!cancelled && Object.keys(results).length > 0) {
+          setVideoDurations((prev) => ({ ...prev, ...results }));
+        }
+        return;
+      }
+      const path = paths[index];
+      const onLoaded = () => {
+        if (Number.isFinite(probe.duration) && probe.duration > 0) results[path] = probe.duration;
+        cleanup();
+        loadOne(index + 1);
+      };
+      const onError = () => {
+        cleanup();
+        loadOne(index + 1);
+      };
+      const cleanup = () => {
+        probe.removeEventListener("loadedmetadata", onLoaded);
+        probe.removeEventListener("error", onError);
+      };
+      probe.addEventListener("loadedmetadata", onLoaded);
+      probe.addEventListener("error", onError);
+      probe.src = convertFileSrc(path);
     };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
+    loadOne(0);
+    return () => {
+      cancelled = true;
+      probe.removeAttribute("src");
+    };
+  }, [config.videoHistory]);
 
-  // 启动时根据已保存的目录重新扫描媒体文件
+  useEffect(() => {
+    if (!selectedGame || !gameStripRef.current) return;
+    const card = Array.from(gameStripRef.current.children).find(
+      (child) => (child as HTMLElement).dataset.gamePath === selectedGame.path,
+    );
+    card?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+  }, [selectedGame]);
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const repairedDirs = await repairVideoDirs(config.videoDirs);
-      const videoResults = await Promise.all(repairedDirs.map(scanVideoDir));
-      const musicResults = await Promise.all(config.musicDirs.map(scanMusicDir));
+      const { repairedDirs, videos, music, videoHistory } = await loadMediaLibrary(
+        config.videoDirs,
+        config.musicDirs,
+        config.videoHistory,
+      );
       if (cancelled) return;
-
-      const scannedVideos = videoResults.every((result) => result !== null)
-        ? videoResults.flatMap((result) => result ?? [])
-        : null;
-      const scannedMusic = musicResults.every((result) => result !== null)
-        ? musicResults.flatMap((result) => result ?? [])
-        : null;
-      const videoHistory = await syncVideoHistory(config.videoHistory, scannedVideos);
 
       setConfig((prev) => ({
         ...prev,
         videoDirs: repairedDirs,
-        videoItems: scannedVideos ?? prev.videoItems,
+        videoItems: videos ?? prev.videoItems,
         videoHistory,
-        musicFiles: scannedMusic ?? prev.musicFiles,
+        musicFiles: music ?? prev.musicFiles,
       }));
     })();
     return () => {
@@ -422,23 +702,163 @@ function MainApp() {
     };
   }, []);
 
-  // ================= 设置逻辑 =================
-  const openSettings = () => {
-    setSettingsNotice("");
-    setShowSettings(true);
-  };
+  useEffect(() => {
+    const FOCUSABLE = 'button, [role="button"], [tabindex], input';
+    let mouseX = window.innerWidth / 2;
+    let mouseY = window.innerHeight / 2;
+    const handleMouseMove = (event: MouseEvent) => {
+      mouseX = event.clientX;
+      mouseY = event.clientY;
+    };
+
+    const isVisible = (el: HTMLElement) => {
+      if (el.hasAttribute("disabled")) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const style = window.getComputedStyle(el);
+      return style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0;
+    };
+
+    const getOverlay = () => {
+      const overlays = Array.from(document.querySelectorAll<HTMLElement>(".modal-overlay, .settings-overlay"));
+      for (let index = overlays.length - 1; index >= 0; index -= 1) {
+        if (isVisible(overlays[index])) return overlays[index];
+      }
+      return null;
+    };
+
+    const getFocusables = () => {
+      const root: ParentNode = getOverlay() ?? document;
+      return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(isVisible);
+    };
+
+    const centerOf = (el: HTMLElement) => {
+      const rect = el.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    };
+
+    const nearestTo = (items: HTMLElement[], x: number, y: number) => {
+      let best: HTMLElement | null = null;
+      let bestScore = Infinity;
+      for (const el of items) {
+        const c = centerOf(el);
+        const score = (c.x - x) ** 2 + (c.y - y) ** 2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      return best;
+    };
+
+    const DIRECTIONS: Record<string, [number, number]> = {
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+    };
+
+    let syntheticEnter = false;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (syntheticEnter) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) return;
+
+      if (event.key === "Enter") {
+        if (active && active !== document.body && typeof active.click === "function") {
+          event.preventDefault();
+          if (active.dataset.enterHandler === "true") {
+            syntheticEnter = true;
+            active.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+            syntheticEnter = false;
+          } else {
+            active.click();
+          }
+        }
+        return;
+      }
+
+      const dir = DIRECTIONS[event.key];
+      if (!dir) return;
+      event.preventDefault();
+
+      const overlay = getOverlay();
+      const items: HTMLElement[] = overlay
+        ? getFocusables()
+        : Array.from(
+            document.querySelectorAll<HTMLElement>(
+              ".game-card, .media-card, .media-card-wrap.keyboard-open .card-float",
+            ),
+          ).filter(isVisible);
+      if (items.length === 0) return;
+
+      if (!active || active === document.body || !items.includes(active)) {
+        (overlay ? nearestTo(items, mouseX, mouseY) : items[0])?.focus();
+        return;
+      }
+
+      if (dir[0] === 0 && active.classList.contains("card-float")) {
+        const wrap = active.closest(".media-card-wrap");
+        const sibling = Array.from(wrap?.querySelectorAll<HTMLElement>(".card-float") ?? []).find(
+          (el) => el !== active && isVisible(el),
+        );
+        if (sibling) {
+          sibling.focus();
+          return;
+        }
+      }
+
+      const from = centerOf(active);
+      const activeRow = active.closest(".game-cards, .media-scroller");
+      let best: HTMLElement | null = null;
+      let bestScore = Infinity;
+      for (const el of items) {
+        if (el === active || active.contains(el)) continue;
+        if (!overlay) {
+          const row = el.closest(".game-cards, .media-scroller");
+          const sameRow = row !== null && row === activeRow;
+          if (dir[1] === 0 && !sameRow) continue;
+          if (dir[0] === 0 && sameRow) continue;
+        }
+        const c = centerOf(el);
+        const dx = c.x - from.x;
+        const dy = c.y - from.y;
+        const along = dx * dir[0] + dy * dir[1];
+        if (along <= 4) continue;
+        const perp = Math.abs(dx * dir[1] - dy * dir[0]);
+        const score = along + perp * 2.2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      if (!best) best = nearestTo(items.filter((el) => el !== active), from.x, from.y);
+      if (best) {
+        best.focus();
+        best.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
 
   const addVideoDir = async () => {
     try {
-      const selected = await open({ directory: true, multiple: false, title: "请选择视频目录" });
+      const selected = await open({ directory: true, multiple: false, title: "Select a video folder" });
       if (typeof selected !== "string") return;
       if (config.videoDirs.includes(selected)) {
-        setSettingsNotice("该视频目录已经添加过了。");
+        setNotice("This video folder is already in your library.");
         return;
       }
       const items = await scanVideoDir(selected);
       if (items === null) {
-        setSettingsNotice("读取目录失败，请检查目录权限。");
+        setNotice("Could not read that folder. Check its permissions.");
         return;
       }
       setConfig((prev) => ({
@@ -446,14 +866,10 @@ function MainApp() {
         videoDirs: [...prev.videoDirs, selected],
         videoItems: [...prev.videoItems, ...items],
       }));
-      setSettingsNotice(
-        items.length > 0
-          ? `已添加视频目录，找到 ${items.length} 个视频。`
-          : "已添加视频目录，但未找到支持的视频文件（含子目录）。",
-      );
+      setNotice(items.length > 0 ? `Added ${items.length} video(s).` : "Folder added, but no supported videos were found.");
     } catch (error) {
       console.error(error);
-      setSettingsNotice("添加视频目录失败，请查看控制台日志。");
+      setNotice("Failed to add the video folder. See the console for details.");
     }
   };
 
@@ -468,15 +884,15 @@ function MainApp() {
 
   const addMusicDir = async () => {
     try {
-      const selected = await open({ directory: true, multiple: false, title: "请选择音乐文件夹" });
+      const selected = await open({ directory: true, multiple: false, title: "Select a music folder" });
       if (typeof selected !== "string") return;
       if (config.musicDirs.includes(selected)) {
-        setSettingsNotice("该音乐文件夹已经添加过了。");
+        setNotice("This music folder is already in your library.");
         return;
       }
       const files = await scanMusicDir(selected);
       if (files === null) {
-        setSettingsNotice("读取目录失败，请检查目录权限。");
+        setNotice("Could not read that folder. Check its permissions.");
         return;
       }
       setConfig((prev) => ({
@@ -484,14 +900,10 @@ function MainApp() {
         musicDirs: [...prev.musicDirs, selected],
         musicFiles: [...prev.musicFiles, ...files],
       }));
-      setSettingsNotice(
-        files.length > 0
-          ? `已添加音乐文件夹，找到 ${files.length} 首音乐。`
-          : "已添加音乐文件夹，但未找到支持的音乐文件（含子目录）。",
-      );
+      setNotice(files.length > 0 ? `Added ${files.length} track(s).` : "Folder added, but no supported tracks were found.");
     } catch (error) {
       console.error(error);
-      setSettingsNotice("添加音乐文件夹失败，请查看控制台日志。");
+      setNotice("Failed to add the music folder. See the console for details.");
     }
   };
 
@@ -508,12 +920,12 @@ function MainApp() {
     try {
       const selected = await open({
         multiple: false,
-        title: "请选择游戏启动程序",
-        filters: [{ name: "可执行程序", extensions: ["exe", "bat", "cmd", "lnk"] }],
+        title: "Select a program to add",
+        filters: [{ name: "Executable", extensions: ["exe", "bat", "cmd", "lnk"] }],
       });
       if (typeof selected !== "string") return;
       if (config.games.some((game) => game.path === selected)) {
-        setSettingsNotice("该游戏快捷方式已经添加过了。");
+        setNotice("That program is already in your library.");
         return;
       }
       const name = newGameName.trim() || getFileName(selected).replace(/\.[^.]+$/, "");
@@ -522,10 +934,12 @@ function MainApp() {
         games: [...prev.games, { name, path: selected }],
       }));
       setNewGameName("");
-      setSettingsNotice(`已添加游戏快捷方式：${name}`);
+      setShowAddDialog(false);
+      setSelectedGamePath(selected);
+      setNotice(`Added “${name}” to your library.`);
     } catch (error) {
       console.error(error);
-      setSettingsNotice("添加游戏快捷方式失败，请查看控制台日志。");
+      setNotice("Failed to add the program. See the console for details.");
     }
   };
 
@@ -533,41 +947,32 @@ function MainApp() {
     try {
       const selected = await open({
         multiple: false,
-        title: "请选择 PotPlayer 程序",
-        filters: [{ name: "可执行程序", extensions: ["exe"] }],
+        title: "Select PotPlayer",
+        filters: [{ name: "Executable", extensions: ["exe"] }],
       });
       if (typeof selected !== "string") return;
       setConfig((prev) => ({ ...prev, potPlayerPath: selected }));
-      setSettingsNotice(`外部播放器已设置为：${getFileName(selected)}`);
+      setNotice(`Player set to ${getFileName(selected)}.`);
     } catch (error) {
       console.error(error);
-      setSettingsNotice("选择播放器失败，请查看控制台日志。");
+      setNotice("Failed to select the player. See the console for details.");
     }
   };
 
   const refreshMedia = async () => {
-    const repairedDirs = await repairVideoDirs(config.videoDirs);
-    const [videoResults, musicResults] = await Promise.all([
-      Promise.all(repairedDirs.map(scanVideoDir)),
-      Promise.all(config.musicDirs.map(scanMusicDir)),
-    ]);
-    const scannedVideos = videoResults.every((result) => result !== null)
-      ? videoResults.flatMap((result) => result ?? [])
-      : null;
-    const scannedMusic = musicResults.every((result) => result !== null)
-      ? musicResults.flatMap((result) => result ?? [])
-      : null;
-    const videoHistory = await syncVideoHistory(config.videoHistory, scannedVideos);
+    const { repairedDirs, videos, music, videoHistory } = await loadMediaLibrary(
+      config.videoDirs,
+      config.musicDirs,
+      config.videoHistory,
+    );
     setConfig((prev) => ({
       ...prev,
       videoDirs: repairedDirs,
-      videoItems: scannedVideos ?? prev.videoItems,
-      videoHistory: scannedVideos ? videoHistory : prev.videoHistory,
-      musicFiles: scannedMusic ?? prev.musicFiles,
+      videoItems: videos ?? prev.videoItems,
+      videoHistory: videos ? videoHistory : prev.videoHistory,
+      musicFiles: music ?? prev.musicFiles,
     }));
-    setSettingsNotice(
-      `已重新扫描：视频 ${scannedVideos?.length ?? 0} 个，音乐 ${scannedMusic?.length ?? 0} 首。`,
-    );
+    setNotice(`Library refreshed: ${videos?.length ?? 0} videos, ${music?.length ?? 0} tracks.`);
   };
 
   const removeGame = (path: string) => {
@@ -575,14 +980,24 @@ function MainApp() {
       ...prev,
       games: prev.games.filter((game) => game.path !== path),
     }));
+    if (selectedGamePath === path) setSelectedGamePath(null);
+    setNotice("Removed from library.");
+  };
+
+  const handleContextMenu = (event: React.MouseEvent) => {
+    const target = event.target as HTMLElement;
+    if (["INPUT", "TEXTAREA"].includes(target.tagName) || target.isContentEditable) return;
+    event.preventDefault();
+    void refreshMedia();
   };
 
   const launchGame = async (path: string) => {
     try {
       await invoke("launch_game", { path });
+      setNotice("Launching…");
     } catch (error) {
       console.error(error);
-      setPlaybackError(`启动游戏失败：${String(error)}`);
+      setNotice(`Failed to launch: ${String(error)}`);
     }
   };
 
@@ -607,7 +1022,6 @@ function MainApp() {
     }
   };
 
-  // ================= 音乐逻辑 =================
   const playSong = (songPath: string, mode: "none" | "queue" | "folder" = "none") => {
     void pauseVideo();
     setCurrentSong(songPath);
@@ -620,26 +1034,27 @@ function MainApp() {
     }
   };
 
-  const playNext = (songPath: string) => {
+  const addToFavorites = (songPath: string) => {
     setConfig((prev) => ({
       ...prev,
       musicQueue: prev.musicQueue.includes(songPath) ? prev.musicQueue : [...prev.musicQueue, songPath],
     }));
+    setNotice("Added to favorites.");
   };
 
-  const removeFromQueue = (songPath: string) => {
+  const removeFromFavorites = (songPath: string) => {
     setConfig((prev) => ({
       ...prev,
       musicQueue: prev.musicQueue.filter((path) => path !== songPath),
     }));
   };
 
-  const playQueue = () => {
+  const startFavoritesPlayback = () => {
     const first = config.musicQueue[0];
     if (first) playSong(first, "queue");
   };
 
-  const toggleQueue = () => {
+  const toggleFavoritesPlayback = () => {
     const audio = audioRef.current;
     if (playMode === "queue" && currentSong && audio) {
       if (audio.paused) {
@@ -651,29 +1066,60 @@ function MainApp() {
       }
       return;
     }
-    playQueue();
+    startFavoritesPlayback();
   };
 
-  const playMusicFolder = (folder: MusicFolder, random: boolean) => {
-    if (folder.files.length === 0) return;
-    const list = random ? [...folder.files].sort(() => Math.random() - 0.5) : folder.files;
+  const playNextFavorite = () => {
+    if (config.musicQueue.length === 0) return;
+    const currentIndex = config.musicQueue.indexOf(currentSong);
+    const nextPath =
+      playMode === "queue" && currentIndex >= 0 && currentIndex + 1 < config.musicQueue.length
+        ? config.musicQueue[currentIndex + 1]
+        : config.musicQueue[0];
+    void pauseVideo();
+    playSong(nextPath, "queue");
+  };
+
+  const toggleCurrentSong = () => {
+    const audio = audioRef.current;
+    if (!currentSong || !audio) return;
+    if (audio.paused) {
+      void pauseVideo();
+      audio.play().then(() => setMusicPlaying(true)).catch(console.error);
+    } else {
+      audio.pause();
+      setMusicPlaying(false);
+    }
+  };
+
+  const playMusicList = (files: string[], random: boolean, folderPath: string | null) => {
+    if (files.length === 0) return;
+    const list = random ? [...files].sort(() => Math.random() - 0.5) : files;
     setFolderPlayList(list);
     setFolderPlayIndex(0);
-    setPlayingMusicFolder(folder.path);
+    setPlayingMusicFolder(folderPath);
     playSong(list[0], "folder");
   };
 
-  const toggleMusicFolder = (path: string) => {
-    setExpandedMusicFolders((prev) =>
-      prev.includes(path) ? prev.filter((item) => item !== path) : [...prev, path],
-    );
+  const playMusicFolder = (folder: MusicFolder, random: boolean) => {
+    playMusicList(folder.files, random, folder.path);
+  };
+
+  const playFavorites = (random: boolean) => {
+    playMusicList(config.musicQueue, random, null);
+  };
+
+  const openFavoritesList = () => {
+    setMusicFolderDialog({ path: "__favorites__", name: "My Favorites", files: config.musicQueue });
+    setMusicSearch("");
+    setKeyboardCard(null);
   };
 
   const handleSongEnd = () => {
     if (playMode === "queue") {
-      const remaining = config.musicQueue.filter((path) => path !== currentSong);
-      setConfig((prev) => ({ ...prev, musicQueue: remaining }));
-      if (remaining.length > 0) playSong(remaining[0], "queue");
+      const index = config.musicQueue.indexOf(currentSong);
+      const next = index >= 0 ? config.musicQueue[index + 1] : undefined;
+      if (next) playSong(next, "queue");
       else {
         setCurrentSong("");
         setMusicPlaying(false);
@@ -699,7 +1145,6 @@ function MainApp() {
     setMusicPlaying(false);
   };
 
-  // ================= 视频逻辑 =================
   const playVideo = async (videoPath: string) => {
     pauseMusic();
     setEpisodeFolder(null);
@@ -723,7 +1168,7 @@ function MainApp() {
       }
     } catch (error) {
       console.error(error);
-      if (String(error).includes("文件不存在")) {
+      if (String(error).includes("File not found")) {
         const renamed = await findRenamedVideo(videoPath);
         if (renamed && renamed.path !== videoPath) {
           setConfig((prev) => ({
@@ -737,7 +1182,7 @@ function MainApp() {
           return;
         }
       }
-      setPlaybackError(String(error));
+      setNotice(String(error));
     }
   };
 
@@ -759,379 +1204,613 @@ function MainApp() {
     }
   };
 
+  const stopVideo = async () => {
+    try {
+      await invoke("close_player");
+      await invoke("hide_player_control");
+    } catch (error) {
+      console.error(error);
+    }
+    setPlayingVideo(null);
+    setVideoPaused(false);
+  };
+
+  const requestPlayVideo = (videoPath: string) => {
+    setConfirmDialog({
+      title: "Play video",
+      text: getFileName(videoPath),
+      okText: "Play",
+      onConfirm: () => void playVideo(videoPath),
+    });
+  };
+
+  const requestLaunchGame = (game: GameShortcut) => {
+    setConfirmDialog({
+      title: "Launch program",
+      text: game.name,
+      okText: "Launch",
+      onConfirm: () => void launchGame(game.path),
+    });
+  };
+
   const openVideoFolder = (folder: VideoFolder) => {
     if (folder.files.length <= 1) {
-      if (folder.files[0]) playVideo(folder.files[0].path);
+      if (folder.files[0]) requestPlayVideo(folder.files[0].path);
       return;
     }
     setEpisodeFolder(folder);
   };
 
   const playVideoFolder = (folder: VideoFolder) => {
-    if (folder.files[0]) playVideo(folder.files[0].path);
+    if (folder.files[0]) requestPlayVideo(folder.files[0].path);
   };
 
+  const miniMode: "video" | "music" | null = playingVideo ? "video" : currentSong ? "music" : null;
+  const miniPath = miniMode === "video" ? playingVideo?.path ?? "" : currentSong;
+
   return (
-    <div className="main-container">
+    <div className="app-shell" onContextMenu={handleContextMenu}>
+      <IconShineDefs />
       <audio ref={audioRef} onEnded={handleSongEnd} style={{ display: "none" }} />
 
-      {playbackError && <div className="playback-error">{playbackError}</div>}
+      <header className="topbar">
+        <div className="brand" data-tauri-drag-region>
+          <Dice section={activeSection} />
+          <span className="brand-name">TITANDESK</span>
+        </div>
+        <div className="topbar-drag" data-tauri-drag-region />
+        <div className="topbar-right">
+          <button
+            className="topbar-qr"
+            title="Scan to connect your phone"
+            aria-label="Phone remote QR code"
+            onClick={() => setShowQr(true)}
+            dangerouslySetInnerHTML={{ __html: qrSvg }}
+          />
+          <button
+            className={`icon-btn settings-trigger ${showSettingsButton ? "visible" : ""}`}
+            title="Settings"
+            aria-label="Settings"
+            onClick={() => setShowSettings(true)}
+          >
+            <SettingsIcon />
+          </button>
+        </div>
+      </header>
 
-      {/* 左侧：游戏 */}
-      <div className={`column ${activeTab === "game" ? "active" : ""}`} onClick={() => setActiveTab("game")}>
-        <h2 className="column-title">
-          <img className="column-logo" src={xboxIcon} alt="" />
-          游戏
-        </h2>
-        <div className="sub-title">游戏列表</div>
-        <ul className="list game-list">
-          {config.games.length === 0 ? (
-            <li style={{ color: "#666" }}>暂无游戏快捷方式，请在设置中添加</li>
-          ) : (
-            config.games.map((game) => (
-              <li key={game.path} onClick={() => launchGame(game.path)}>
-                <span className="game-name">
+      <section
+        className="game-strip"
+        data-section="game"
+        onMouseEnter={() => setActiveSection("game")}
+        onFocusCapture={() => setActiveSection("game")}
+        onClick={() => setActiveSection("game")}
+      >
+        <div className="strip-heading">
+          <SectionLabel label="GAMES" />
+          <span className="section-meta">{config.games.length} in library</span>
+        </div>
+        <div className="game-cards" ref={gameStripRef}>
+          {config.games.map((game) => {
+            const active = selectedGame?.path === game.path;
+            return (
+              <button
+                key={game.path}
+                data-game-path={game.path}
+                className={`game-card ${active ? "selected" : ""}`}
+                data-enter-handler="true"
+                title={game.path}
+                onClick={() => setSelectedGamePath(game.path)}
+                onDoubleClick={() => requestLaunchGame(game)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  requestLaunchGame(game);
+                }}
+              >
+                <span className="game-card-art">
                   {gameIcons[game.path] ? (
-                    <img className="game-app-icon" src={convertFileSrc(gameIcons[game.path])} alt="" />
+                    <img src={convertFileSrc(gameIcons[game.path])} alt="" />
                   ) : (
                     <ExeIcon />
                   )}
-                  <span className="ellipsis">{game.name}</span>
                 </span>
-                <button
-                  className="launch-btn"
-                  title="启动游戏"
-                  aria-label="启动游戏"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    launchGame(game.path);
-                  }}
-                >
-                  <GamepadIcon />
-                </button>
-              </li>
-            ))
+                <MarqueeText className="game-card-name" text={game.name} />
+              </button>
+            );
+          })}
+          <button className="game-card add-card" title="Add a program" onClick={() => setShowAddDialog(true)}>
+            <span className="add-card-plus"><PlusIcon /></span>
+            <span className="game-card-name">Add</span>
+          </button>
+        </div>
+      </section>
+
+      <section
+        className="media-row"
+        data-section="video"
+        onMouseEnter={() => setActiveSection("video")}
+        onFocusCapture={() => setActiveSection("video")}
+        onClick={() => setActiveSection("video")}
+      >
+        <div className="row-header">
+          <SectionLabel label="VIDEOS" />
+        </div>
+        <div className="media-scroller">
+          {config.videoHistory.map((entry) => {
+            const duration = videoDurations[entry.path];
+            const percent = duration && entry.position > 0
+              ? Math.min(100, Math.round((entry.position / duration) * 100))
+              : null;
+            const metaText = entry.lastPlayedAt > 0 ? `Watched · ${formatPlayedAt(entry.lastPlayedAt)}` : entry.position > 0 ? formatPosition(entry.position) : "New";
+            return (
+              <button className="media-card" key={entry.path} onClick={() => requestPlayVideo(entry.path)}>
+                <span className="thumb thumb-history">
+                  <FilmIcon />
+                  <span className="thumb-badge">{percent !== null ? `CONTINUE · ${percent}%` : "CONTINUE"}</span>
+                  {percent !== null && (
+                    <span className="thumb-progress"><i style={{ width: `${percent}%` }} /></span>
+                  )}
+                </span>
+                <MarqueeText className="card-title" text={getFileName(entry.path)} />
+                <span className="card-meta">{metaText}</span>
+              </button>
+            );
+          })}
+          {videoFolders.map((folder) => (
+            <div className="media-card-wrap" key={folder.path}>
+              <button className="media-card" onClick={() => openVideoFolder(folder)}>
+                <span className="thumb thumb-folder">
+                  <FolderIcon />
+                  <span className="thumb-badge">{folder.files.length > 1 ? "SERIES" : "MOVIE"}</span>
+                </span>
+                <MarqueeText className="card-title" text={folder.name} />
+                <span className="card-meta">{folder.files.length > 1 ? `${folder.files.length} episodes` : "Film"}</span>
+              </button>
+              <button
+                className="card-float"
+                title="Play"
+                aria-label="Play folder"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  playVideoFolder(folder);
+                }}
+              >
+                <PlayIcon />
+              </button>
+            </div>
+          ))}
+          {config.videoHistory.length === 0 && videoFolders.length === 0 && (
+            <div className="empty-hint">No videos yet. Use + to add a folder.</div>
           )}
-        </ul>
-      </div>
-
-      {/* 中间：视频 */}
-      <div
-        className={`column video-column ${activeTab === "video" ? "active" : ""}`}
-        onClick={() => setActiveTab("video")}
-      >
-        <h2 className="column-title">
-          <img className="column-logo" src={youtubeIcon} alt="" />
-          视频
-        </h2>
-        <div className="video-panels">
-          <section className="video-panel history-panel">
-            <div className="music-panel-header">
-              <div className="sub-title">播放历史</div>
-              <button
-                className="section-play-btn"
-                title={playingVideo && !videoPaused ? "暂停" : "播放最近一条"}
-                aria-label={playingVideo && !videoPaused ? "暂停" : "播放最近一条"}
-                onClick={toggleVideoPlayback}
-              >
-                {playingVideo && !videoPaused ? <PauseIcon /> : <PlayIcon />}
-              </button>
-            </div>
-            <ul className="list">
-              {config.videoHistory.length === 0 ? (
-                <li style={{ color: "#666" }}>暂无播放历史</li>
-              ) : (
-                config.videoHistory.map((entry) => (
-                  <li key={entry.path} onClick={() => playVideo(entry.path)}>
-                    <span className="ellipsis">
-                      🎞️ {getFileName(entry.path)}
-                      {(entry.position > 0 || entry.lastPlayedAt > 0) && (
-                        <span className="history-meta">
-                          {entry.position > 0 ? ` 进度 ${formatPosition(entry.position)}` : ""}
-                          {entry.lastPlayedAt > 0 ? ` · ${formatPlayedAt(entry.lastPlayedAt)}` : ""}
-                        </span>
-                      )}
-                    </span>
-                  </li>
-                ))
-              )}
-            </ul>
-          </section>
-
-          <section className="video-panel folder-panel">
-            <div className="music-panel-header">
-              <div className="sub-title">视频文件夹</div>
-              <button
-                className="section-play-btn"
-                title="刷新视频目录"
-                aria-label="刷新视频目录"
-                onClick={refreshMedia}
-              >
-                <RefreshIcon />
-              </button>
-            </div>
-            <ul className="list">
-              {videoFolders.length === 0 ? (
-                <li style={{ color: "#666" }}>暂无视频，请在设置中添加视频目录</li>
-              ) : (
-                videoFolders.map((folder) => (
-                  <li key={folder.path} onClick={() => openVideoFolder(folder)}>
-                    <span className="ellipsis">📂 {folder.name}</span>
-                    <span className="folder-actions">
-                      <span className="folder-count">
-                        {folder.files.length > 1 ? `${folder.files.length} 集` : "电影"}
-                      </span>
-                      <button
-                        className="play-folder-btn"
-                        title="播放"
-                        aria-label="播放"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          playVideoFolder(folder);
-                        }}
-                      >
-                        <PlayIcon />
-                      </button>
-                    </span>
-                  </li>
-                ))
-              )}
-            </ul>
-          </section>
         </div>
-      </div>
+      </section>
 
-      {/* 右侧：音乐 */}
-      <div
-        className={`column music-column ${activeTab === "music" ? "active" : ""}`}
-        onClick={() => setActiveTab("music")}
+      <section
+        className="media-row music-row"
+        data-section="music"
+        onMouseEnter={() => setActiveSection("music")}
+        onFocusCapture={() => setActiveSection("music")}
+        onClick={() => setActiveSection("music")}
       >
-        <h2 className="column-title">
-          <img className="column-logo music-logo" src={musicIcon} alt="" />
-          音乐
-        </h2>
-        <div className="music-panels">
-          <section className="music-panel favorites-panel">
-            <div className="music-panel-header">
-              <div className="sub-title">收藏列表</div>
+        <div className="row-header">
+          <SectionLabel label="MUSIC" />
+          <div className="row-actions">
+            <button
+              className="icon-btn"
+              title="Search tracks"
+              aria-label="Search tracks"
+              onClick={() => setShowMusicSearch((prev) => !prev)}
+            >
+              <SearchIcon />
+            </button>
+            <button className="icon-btn" title="Next track" aria-label="Next track" onClick={playNextFavorite}>
+              <NextIcon />
+            </button>
+            <button
+              className="icon-btn"
+              title={playMode === "queue" && musicPlaying ? "Pause" : "Play favorites"}
+              aria-label={playMode === "queue" && musicPlaying ? "Pause" : "Play favorites"}
+              onClick={toggleFavoritesPlayback}
+            >
+              {playMode === "queue" && musicPlaying ? <PauseIcon /> : <PlayIcon />}
+            </button>
+          </div>
+        </div>
+        {showMusicSearch && (
+          <input
+            className="search-input"
+            value={musicSearch}
+            onChange={(event) => setMusicSearch(event.target.value)}
+            placeholder="Search tracks or folders"
+            aria-label="Search tracks"
+            autoFocus
+          />
+        )}
+        <div className="media-scroller">
+          {config.musicQueue.length > 0 && (
+            <div
+              className={`media-card-wrap ${keyboardCard === "__favorites__" ? "keyboard-open" : ""}`}
+              onMouseLeave={() => setKeyboardCard(null)}
+            >
               <button
-                className="section-play-btn"
-                title={playMode === "queue" && musicPlaying ? "暂停" : "播放收藏列表"}
-                aria-label={playMode === "queue" && musicPlaying ? "暂停" : "播放收藏列表"}
-                onClick={toggleQueue}
+                className="media-card"
+                data-enter-handler="true"
+                onClick={toggleFavoritesPlayback}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setKeyboardCard(keyboardCard === "__favorites__" ? null : "__favorites__");
+                }}
               >
-                {playMode === "queue" && musicPlaying ? <PauseIcon /> : <PlayIcon />}
+                <span className="thumb thumb-music">
+                  <PlaylistIcon />
+                  <span className="thumb-badge">FAVORITES</span>
+                </span>
+                <span className="card-title">My Favorites</span>
+                <span className="card-meta">{config.musicQueue.length} tracks</span>
+              </button>
+              <button
+                className="card-float"
+                title="Shuffle"
+                aria-label="Shuffle favorites"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  playFavorites(true);
+                  setKeyboardCard(null);
+                }}
+              >
+                <ShuffleIcon />
+              </button>
+              <button
+                className="card-float card-float-shuffle"
+                title="Open list"
+                aria-label="Open favorites list"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openFavoritesList();
+                }}
+              >
+                <ListIcon />
               </button>
             </div>
-            {currentSong && <div className="now-playing">正在播放: {getFileName(currentSong)}</div>}
-            <ul className="list">
-              {config.musicQueue.length === 0 ? (
-                <li style={{ color: "#666" }}>暂无收藏，点击下方歌曲的“下一曲”添加</li>
-              ) : (
-                config.musicQueue.map((path) => (
-                  <li key={path}>
-                    <span className="ellipsis">🎵 {getFileName(path)}</span>
-                    <button className="settings-remove-btn" onClick={() => removeFromQueue(path)}>移除</button>
-                  </li>
-                ))
-              )}
-            </ul>
-          </section>
-
-          <section className="music-panel music-folder-panel">
-            <div className="sub-title">音乐文件夹</div>
-            <div className="music-folder-scroll">
-              {musicFolders.length === 0 ? (
-                <div className="settings-empty">暂无音乐，请在设置中添加音乐文件夹</div>
-              ) : (
-                musicFolders.map((folder) => (
-                  <div className="music-folder-group" key={folder.path}>
-                    <div className="music-folder-header" onClick={() => toggleMusicFolder(folder.path)}>
-                      <span className="music-folder-title">
-                        <span className="folder-chevron">
-                          {expandedMusicFolders.includes(folder.path) ? "▾" : "▸"}
-                        </span>
-                        📁 {folder.name}
-                      </span>
-                      <span className="music-folder-meta">
-                        <span className="folder-count">{folder.files.length} 首</span>
-                        {playingMusicFolder === folder.path && playMode === "folder" && musicPlaying && (
-                          <span className="playing-note" title="正在播放">♪</span>
-                        )}
-                        <button
-                          className="shuffle-btn"
-                          title="随机播放"
-                          aria-label="随机播放"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            playMusicFolder(folder, true);
-                          }}
-                        >
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
-                            <path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z" />
-                          </svg>
-                        </button>
-                      </span>
-                    </div>
-                    {expandedMusicFolders.includes(folder.path) && (
-                      <ul className="list">
-                        {folder.files.map((path) => (
-                          <li key={path}>
-                            <span className="ellipsis">{getFileName(path)}</span>
-                            <div className="actions">
-                              <button title="播放" aria-label="播放" onClick={() => playSong(path)}>
-                                <PlayIcon />
-                              </button>
-                              <button title="下一曲" aria-label="下一曲" onClick={() => playNext(path)}>
-                                <NextIcon />
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
+          )}
+          {musicFolders
+            .filter((folder) => {
+              const keyword = musicSearch.trim().toLowerCase();
+              if (!keyword) return true;
+              return folder.name.toLowerCase().includes(keyword)
+                || folder.files.some((file) => getFileName(file).toLowerCase().includes(keyword));
+            })
+            .map((folder) => {
+              const keyboardOpen = keyboardCard === folder.path;
+              return (
+                <div
+                  className={`media-card-wrap ${keyboardOpen ? "keyboard-open" : ""}`}
+                  key={folder.path}
+                  onMouseLeave={() => setKeyboardCard(null)}
+                >
+                  <button
+                    className="media-card"
+                    data-enter-handler="true"
+                    onClick={() => {
+                      setMusicFolderDialog(folder);
+                      setMusicSearch("");
+                      setKeyboardCard(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter") return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setKeyboardCard(keyboardOpen ? null : folder.path);
+                    }}
+                  >
+                    <span className="thumb thumb-music">
+                      <NoteIcon />
+                      <span className="thumb-badge">PLAYLIST</span>
+                    </span>
+                    <MarqueeText className="card-title" text={folder.name} />
+                    <span className="card-meta">
+                      {folder.files.length} tracks
+                      {playingMusicFolder === folder.path && playMode === "folder" && musicPlaying ? " · playing" : ""}
+                    </span>
+                  </button>
+                  <button
+                    className="card-float"
+                    title="Shuffle"
+                    aria-label="Shuffle folder"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      playMusicFolder(folder, true);
+                      setKeyboardCard(null);
+                    }}
+                  >
+                    <ShuffleIcon />
+                  </button>
+                  <button
+                    className="card-float card-float-shuffle"
+                    title="Open list"
+                    aria-label="Open music list"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setMusicFolderDialog(folder);
+                      setMusicSearch("");
+                      setKeyboardCard(null);
+                    }}
+                  >
+                    <ListIcon />
+                  </button>
+                </div>
+              );
+            })}
+          {musicFolders.length === 0 && config.musicQueue.length === 0 && (
+            <div className="empty-hint">No music yet. Use + to add a folder.</div>
+          )}
         </div>
-      </div>
+      </section>
 
-      <button
-        className={`settings-fab ${showSettingsButton ? "visible" : ""}`}
-        onClick={openSettings}
-        title="设置"
-        aria-label="设置"
-      >
-        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
-          <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.61l-1.92-3.32a.5.5 0 0 0-.59-.22l-2.39.96a7.6 7.6 0 0 0-1.62-.94L14.4 2.81a.5.5 0 0 0-.48-.41h-3.84a.5.5 0 0 0-.47.41L9.25 5.35c-.59.24-1.13.56-1.62.94L5.24 5.33a.5.5 0 0 0-.59.22L2.73 8.87a.5.5 0 0 0 .12.61l2.03 1.58c-.04.3-.06.62-.06.94s.02.64.06.94l-2.03 1.58a.5.5 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .43-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.5.5 0 0 0-.12-.61l-2.03-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z" />
-        </svg>
-      </button>
+      {miniMode && miniPath && (
+        <div className="mini-player">
+          <span className={`mini-eq ${miniMode === "video" || musicPlaying ? "playing" : ""}`}><NoteIcon /></span>
+          <span className="mini-title">{getFileName(miniPath)}</span>
+          <button
+            className="icon-btn"
+            title={miniMode === "video" ? (videoPaused ? "Play" : "Pause") : musicPlaying ? "Pause" : "Play"}
+            aria-label={miniMode === "video" ? (videoPaused ? "Play" : "Pause") : musicPlaying ? "Pause" : "Play"}
+            onClick={miniMode === "video" ? () => void toggleVideoPlayback() : toggleCurrentSong}
+          >
+            {miniMode === "video" ? (videoPaused ? <PlayIcon /> : <PauseIcon />) : musicPlaying ? <PauseIcon /> : <PlayIcon />}
+          </button>
+          {miniMode === "music" && (
+            <button className="icon-btn" title="Next" aria-label="Next" onClick={playNextFavorite}><NextIcon /></button>
+          )}
+          <button
+            className="icon-btn"
+            title="Stop"
+            aria-label="Stop"
+            onClick={miniMode === "video" ? () => void stopVideo() : () => { pauseMusic(); setCurrentSong(""); setPlayMode("none"); }}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+      )}
+
+      {notice && <div className="toast">{notice}</div>}
+
+      {confirmDialog && (
+        <div className="modal-overlay" onClick={() => setConfirmDialog(null)}>
+          <div className="modal confirm-dialog" onClick={(event) => event.stopPropagation()}>
+            <h3>{confirmDialog.title}</h3>
+            <p>{confirmDialog.text}</p>
+            <div className="dialog-actions">
+              <button className="btn-ghost" onClick={() => setConfirmDialog(null)}>Cancel</button>
+              <button
+                className="btn-primary"
+                autoFocus
+                onClick={() => {
+                  const action = confirmDialog.onConfirm;
+                  setConfirmDialog(null);
+                  action();
+                }}
+              >
+                {confirmDialog.okText}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAddDialog && (
+        <div className="modal-overlay" onClick={() => setShowAddDialog(false)}>
+          <div className="modal add-dialog" onClick={(event) => event.stopPropagation()}>
+            <span className="add-dialog-icon"><PlusIcon /></span>
+            <h2>Add games and apps to your library</h2>
+            <p>Choose a local program to add it to your collection.</p>
+            <input
+              className="dialog-input"
+              value={newGameName}
+              onChange={(event) => setNewGameName(event.target.value)}
+              placeholder="Custom name (optional)"
+              aria-label="Custom name"
+            />
+            <button className="btn-primary add-primary" onClick={() => void selectGameFile()}>
+              <PlusIcon /> Add
+            </button>
+            <div className="add-dialog-links">
+              <button className="link-btn" onClick={() => { setShowAddDialog(false); void addVideoDir(); }}>Add video folder</button>
+              <button className="link-btn" onClick={() => { setShowAddDialog(false); void addMusicDir(); }}>Add music folder</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {episodeFolder && (
-        <div className="episode-overlay" onClick={() => setEpisodeFolder(null)}>
-          <div className="episode-dialog" onClick={(event) => event.stopPropagation()}>
-            <div className="episode-header">
+        <div className="modal-overlay" onClick={() => setEpisodeFolder(null)}>
+          <div className="modal episode-dialog" onClick={(event) => event.stopPropagation()}>
+            <div className="dialog-header">
               <h3>{episodeFolder.name}</h3>
-              <button onClick={() => setEpisodeFolder(null)}>关闭</button>
+              <button className="icon-btn" title="Close" aria-label="Close" onClick={() => setEpisodeFolder(null)}>
+                <CloseIcon />
+              </button>
             </div>
+            <p className="dialog-subtitle">{episodeFolder.files.length} episodes</p>
             <div className="episode-grid">
               {episodeFolder.files.map((video, index) => (
-                <button key={video.path} title={video.name} onClick={() => playVideo(video.path)}>
-                  {index + 1}
+                <button key={video.path} title={video.name} onClick={() => void playVideo(video.path)}>
+                  <span className="episode-number">{padNumber(index + 1)}</span>
+                  <span className="episode-name">{getFileName(video.path)}</span>
                 </button>
               ))}
             </div>
-            <p className="episode-tip">共 {episodeFolder.files.length} 集</p>
+          </div>
+        </div>
+      )}
+
+      {musicFolderDialog && (
+        <div className="modal-overlay" onClick={() => setMusicFolderDialog(null)}>
+          <div className="modal music-dialog" onClick={(event) => event.stopPropagation()}>
+            <div className="dialog-header">
+              <h3>{musicFolderDialog.name}</h3>
+              <button className="icon-btn" title="Close" aria-label="Close" onClick={() => setMusicFolderDialog(null)}>
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="dialog-tools">
+              <input
+                className="dialog-input"
+                value={musicSearch}
+                onChange={(event) => setMusicSearch(event.target.value)}
+                placeholder="Search tracks"
+                aria-label="Search tracks"
+              />
+              <button className="btn-ghost" onClick={() => playMusicFolder(musicFolderDialog, true)}>
+                <ShuffleIcon /> Shuffle
+              </button>
+            </div>
+            <ul className="track-list">
+              {filteredFolderTracks.map((path) => {
+                const isCurrent = playMode === "folder" && currentSong === path && musicPlaying;
+                return (
+                  <li key={path}>
+                    <span className="track-name">
+                      {isCurrent ? <NoteIcon /> : <PlaylistIcon />}
+                      {getFileName(path)}
+                    </span>
+                    <div className="track-actions">
+                      <button className="icon-btn" title="Play" aria-label="Play track" onClick={() => playSong(path)}>
+                        <PlayIcon />
+                      </button>
+                      {config.musicQueue.includes(path) ? (
+                        <button className="icon-btn starred" title="Remove from favorites" aria-label="Remove from favorites" onClick={() => removeFromFavorites(path)}>
+                          <StarIcon filled />
+                        </button>
+                      ) : (
+                        <button className="icon-btn" title="Add to favorites" aria-label="Add to favorites" onClick={() => addToFavorites(path)}>
+                          <StarIcon filled={false} />
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+              {filteredFolderTracks.length === 0 && <li className="track-empty">No matching tracks.</li>}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {showQr && (
+        <div className="modal-overlay" onClick={() => setShowQr(false)}>
+          <div className="modal qr-dialog" onClick={(event) => event.stopPropagation()}>
+            <div className="dialog-header">
+              <h3>Phone remote</h3>
+              <button className="icon-btn" title="Close" aria-label="Close QR" onClick={() => setShowQr(false)}>
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="qr-code" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+            <p className="qr-url">http://{remoteIp || "YOUR-PC-IP"}:8765</p>
+            <p className="settings-tip">Scan with your phone on the same Wi-Fi to open the controller.</p>
           </div>
         </div>
       )}
 
       {showSettings && (
-        <div className="settings-overlay">
-          <div className="settings-header">
-            <button className="settings-back" onClick={() => setShowSettings(false)}>← 返回</button>
-            <h2>设置</h2>
-            <button className="settings-back" onClick={refreshMedia}>刷新媒体</button>
-          </div>
-          {settingsNotice && <div className="settings-notice">{settingsNotice}</div>}
+        <div className="settings-overlay" onClick={() => setShowSettings(false)}>
+          <div className="settings-panel" onClick={(event) => event.stopPropagation()}>
+            <div className="dialog-header">
+              <h2>Settings</h2>
+              <button className="icon-btn" title="Close" aria-label="Close settings" onClick={() => setShowSettings(false)}>
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="settings-body">
+              <section className="settings-section">
+                <div className="settings-section-title">
+                  <h3>Remote control</h3>
+                </div>
+                <p className="settings-tip">Open this address on your phone while connected to the same Wi-Fi.</p>
+                <div className="remote-url">http://{remoteIp || "YOUR-PC-IP"}:8765</div>
+              </section>
 
-          <div className="settings-content">
-            <section className="settings-section">
-              <div className="settings-section-title">
-                <h3>▶️ 外部播放器</h3>
-              </div>
-              <p className="settings-tip">视频会交给 PotPlayer 或系统默认播放器打开，解决 MKV / AVI 等格式白屏的问题。</p>
-              <div className="game-form">
-                <input
-                  value={config.potPlayerPath}
-                  onChange={(event) => setConfig((prev) => ({ ...prev, potPlayerPath: event.target.value }))}
-                  placeholder="PotPlayer 路径（留空则使用系统默认）"
-                  aria-label="PotPlayer 路径"
-                />
-                <button className="settings-add-btn" onClick={selectPotPlayer}>选择程序</button>
-                {config.potPlayerPath && (
-                  <button
-                    className="settings-remove-btn"
-                    onClick={() => setConfig((prev) => ({ ...prev, potPlayerPath: "" }))}
-                  >
-                    清除
-                  </button>
+              <section className="settings-section">
+                <div className="settings-section-title">
+                  <h3>External player</h3>
+                  <button className="btn-ghost" onClick={() => void refreshMedia()}>Refresh library</button>
+                </div>
+                <p className="settings-tip">Videos open in PotPlayer or your system default player.</p>
+                <div className="settings-form">
+                  <input
+                    value={config.potPlayerPath}
+                    onChange={(event) => setConfig((prev) => ({ ...prev, potPlayerPath: event.target.value }))}
+                    placeholder="PotPlayer path (empty = system default)"
+                    aria-label="PotPlayer path"
+                  />
+                  <button className="btn-ghost" onClick={() => void selectPotPlayer()}>Select</button>
+                  {config.potPlayerPath && (
+                    <button className="btn-ghost" onClick={() => setConfig((prev) => ({ ...prev, potPlayerPath: "" }))}>Clear</button>
+                  )}
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <div className="settings-section-title">
+                  <h3>Video folders</h3>
+                  <button className="btn-primary small" onClick={() => void addVideoDir()}><PlusIcon /> Add</button>
+                </div>
+                {config.videoDirs.length === 0 ? (
+                  <div className="settings-empty">No video folders added.</div>
+                ) : (
+                  <ul className="settings-list">
+                    {config.videoDirs.map((dir) => (
+                      <li key={dir}>
+                        <span className="ellipsis">{dir}</span>
+                        <button className="link-btn" onClick={() => removeVideoDir(dir)}>Remove</button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </div>
-            </section>
+              </section>
 
-            <section className="settings-section">
-              <div className="settings-section-title">
-                <h3>🎬 视频目录</h3>
-                <button className="settings-add-btn" onClick={addVideoDir}>＋ 添加视频目录</button>
-              </div>
-              <p className="settings-tip">添加后，目录及子目录中的视频文件会自动出现在视频栏。</p>
-              {config.videoDirs.length === 0 ? (
-                <div className="settings-empty">未添加视频目录</div>
-              ) : (
-                <ul className="settings-list">
-                  {config.videoDirs.map((dir) => (
-                    <li key={dir}>
-                      <span className="ellipsis">{dir}</span>
-                      <button className="settings-remove-btn" onClick={() => removeVideoDir(dir)}>移除</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+              <section className="settings-section">
+                <div className="settings-section-title">
+                  <h3>Music folders</h3>
+                  <button className="btn-primary small" onClick={() => void addMusicDir()}><PlusIcon /> Add</button>
+                </div>
+                {config.musicDirs.length === 0 ? (
+                  <div className="settings-empty">No music folders added.</div>
+                ) : (
+                  <ul className="settings-list">
+                    {config.musicDirs.map((dir) => (
+                      <li key={dir}>
+                        <span className="ellipsis">{dir}</span>
+                        <button className="link-btn" onClick={() => removeMusicDir(dir)}>Remove</button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
 
-            <section className="settings-section">
-              <div className="settings-section-title">
-                <h3>🎵 音乐文件夹目录</h3>
-                <button className="settings-add-btn" onClick={addMusicDir}>＋ 添加音乐文件夹</button>
-              </div>
-              <p className="settings-tip">添加后，目录及子目录中的音频文件会自动出现在音乐栏。</p>
-              {config.musicDirs.length === 0 ? (
-                <div className="settings-empty">未添加音乐文件夹</div>
-              ) : (
-                <ul className="settings-list">
-                  {config.musicDirs.map((dir) => (
-                    <li key={dir}>
-                      <span className="ellipsis">{dir}</span>
-                      <button className="settings-remove-btn" onClick={() => removeMusicDir(dir)}>移除</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            <section className="settings-section">
-              <div className="settings-section-title">
-                <h3>🎮 游戏启动快捷方式</h3>
-              </div>
-              <p className="settings-tip">选择 exe / bat / cmd / lnk 文件，添加一个点击即可启动的游戏快捷方式。</p>
-              <div className="game-form">
-                <input
-                  value={newGameName}
-                  onChange={(event) => setNewGameName(event.target.value)}
-                  placeholder="快捷方式名称（留空则使用文件名）"
-                  aria-label="快捷方式名称"
-                />
-                <button className="settings-add-btn primary" onClick={selectGameFile}>选择程序并添加</button>
-              </div>
-              {config.games.length === 0 ? (
-                <div className="settings-empty">未添加游戏快捷方式</div>
-              ) : (
-                <ul className="settings-list">
-                  {config.games.map((game) => (
-                    <li key={game.path}>
-                      <span className="ellipsis">
-                        <strong>{game.name}</strong>
-                        <span className="settings-path"> · {game.path}</span>
-                      </span>
-                      <button className="settings-remove-btn" onClick={() => removeGame(game.path)}>移除</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+              <section className="settings-section">
+                <div className="settings-section-title">
+                  <h3>Programs</h3>
+                  <button className="btn-primary small" onClick={() => setShowAddDialog(true)}><PlusIcon /> Add</button>
+                </div>
+                {config.games.length === 0 ? (
+                  <div className="settings-empty">No programs added.</div>
+                ) : (
+                  <ul className="settings-list">
+                    {config.games.map((game) => (
+                      <li key={game.path}>
+                        <span className="ellipsis"><strong>{game.name}</strong><span className="settings-path"> · {game.path}</span></span>
+                        <button className="link-btn" onClick={() => removeGame(game.path)}>Remove</button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
           </div>
         </div>
       )}
@@ -1155,8 +1834,11 @@ function PlayerControlWindow() {
   };
 
   return (
-    <button className="player-close-btn" onClick={closePlayer}>
-      关闭视频
+    <button className="player-close-btn" onClick={() => void closePlayer()} title="Close video" aria-label="Close video">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.8" opacity="0.5" />
+        <path d="M9 9l6 6M15 9l-6 6" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+      </svg>
     </button>
   );
 }

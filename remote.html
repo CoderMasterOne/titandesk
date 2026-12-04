@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0d17" />
+    <title>TitanDesk Remote</title>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+      html, body { height: 100%; }
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 16px;
+        padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+        min-height: 100vh;
+        color: #eef2ff;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background:
+          radial-gradient(circle at 18% 10%, rgba(70, 120, 255, 0.35), transparent 45%),
+          radial-gradient(circle at 82% 82%, rgba(175, 90, 255, 0.3), transparent 45%),
+          linear-gradient(150deg, #090d18, #141326 55%, #080b14);
+      }
+      .top-row { display: flex; align-items: center; justify-content: space-between; width: 100%; max-width: 320px; }
+      .brand { display: flex; align-items: center; gap: 9px; }
+      .brand-mark {
+        display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px;
+        background: linear-gradient(135deg, #7cc9ff, #8f7bff); color: #0b1020;
+        font-size: 15px; font-weight: 800; box-shadow: 0 6px 18px rgba(100, 150, 255, 0.35);
+      }
+      .brand-name { font-size: 13px; font-weight: 800; letter-spacing: 0.22em; }
+      .help-btn {
+        width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%;
+        border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.08);
+        color: rgba(255,255,255,0.8); font-size: 14px; font-weight: 700; cursor: pointer;
+        backdrop-filter: blur(10px); box-shadow: inset 0 1px 1px rgba(255,255,255,0.2);
+      }
+      .status {
+        display: flex; align-items: center; gap: 7px; padding: 6px 13px; border-radius: 999px;
+        border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.06);
+        backdrop-filter: blur(12px); color: rgba(255,255,255,0.7); font-size: 11px;
+      }
+      .dot { width: 6px; height: 6px; border-radius: 50%; background: #6ee7a8; box-shadow: 0 0 10px #6ee7a8; }
+      .dot.off { background: #ff7b7b; box-shadow: 0 0 10px #ff7b7b; }
+      .pad {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-rows: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        width: min(300px, 94vw);
+        height: min(300px, 94vw);
+        overflow: hidden;
+        border: 1px solid rgba(255,255,255,0.16);
+        border-radius: 32px;
+        background: rgba(20,24,38,0.5);
+        backdrop-filter: blur(18px) saturate(160%);
+        box-shadow: inset 0 1px 1px rgba(255,255,255,0.3), 0 20px 50px rgba(0,0,0,0.45);
+      }
+      .pad button {
+        display: grid; place-items: center; border: 1px solid rgba(255,255,255,0.12);
+        border-radius: 18px; background: linear-gradient(145deg, rgba(255,255,255,0.14), rgba(255,255,255,0.03));
+        color: #eaf1ff; font-size: 38px; font-weight: 600; cursor: pointer;
+        box-shadow:
+          inset 0 1px 1px rgba(255,255,255,0.36),
+          inset 0 -1px 1px rgba(0,0,0,0.22),
+          0 6px 14px rgba(0,0,0,0.32);
+        transition: transform 0.1s, background 0.1s, box-shadow 0.1s;
+        user-select: none; touch-action: none;
+      }
+      button:active, button.active {
+        transform: scale(0.94);
+        background: linear-gradient(145deg, rgba(140,180,255,0.52), rgba(120,100,255,0.3));
+        box-shadow: inset 0 2px 8px rgba(0,0,0,0.4), 0 0 22px rgba(130,170,255,0.45);
+        z-index: 2;
+      }
+      .up { grid-area: 1 / 2; } .left { grid-area: 2 / 1; }
+      .pad button.enter {
+        grid-area: 2 / 2; font-size: 14px; font-weight: 800; letter-spacing: 0.08em;
+        color: #cfc0ff;
+        background: linear-gradient(145deg, rgba(160,140,255,0.4), rgba(110,90,220,0.2));
+        box-shadow:
+          inset 0 1px 1px rgba(255,255,255,0.45),
+          inset 0 -1px 1px rgba(0,0,0,0.25),
+          0 0 20px rgba(160,140,255,0.28),
+          0 6px 14px rgba(0,0,0,0.32);
+      }
+      .right { grid-area: 2 / 3; } .down { grid-area: 3 / 2; }
+      .pad-actions {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
+        width: min(300px, 94vw); margin-top: 26px;
+      }
+      .pad-actions button {
+        height: 58px; border-radius: 16px; border: 1px solid rgba(255,255,255,0.14);
+        background: linear-gradient(145deg, rgba(255,255,255,0.12), rgba(255,255,255,0.03));
+        box-shadow: inset 0 1px 1px rgba(255,255,255,0.3), inset 0 -1px 1px rgba(0,0,0,0.2), 0 8px 18px rgba(0,0,0,0.32);
+        font-size: 13px; font-weight: 700; letter-spacing: 0.08em;
+      }
+      .help-overlay {
+        position: fixed; inset: 0; z-index: 10; display: none; place-items: center; padding: 24px;
+        background: rgba(8,10,18,0.72); backdrop-filter: blur(18px) saturate(160%);
+      }
+      .help-overlay.open { display: grid; }
+      .help-card {
+        width: min(340px, 100%); padding: 24px; border-radius: 20px;
+        border: 1px solid rgba(255,255,255,0.16);
+        background: linear-gradient(145deg, rgba(255,255,255,0.09), rgba(255,255,255,0.02)), rgba(20,24,38,0.92);
+        box-shadow: inset 0 1px 1px rgba(255,255,255,0.28), 0 24px 60px rgba(0,0,0,0.5);
+      }
+      .help-card h2 { font-size: 16px; margin-bottom: 14px; }
+      .help-card p { font-size: 12px; line-height: 1.7; color: rgba(255,255,255,0.68); }
+      .help-card button {
+        margin-top: 18px; width: 100%; height: 44px; border-radius: 12px;
+        border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.08);
+        font-size: 13px; font-weight: 700;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="top-row">
+      <div class="brand"><span class="brand-mark">T</span><span class="brand-name">TITANDESK</span></div>
+      <button class="help-btn" id="helpBtn" aria-label="Help">?</button>
+    </div>
+    <div class="status"><span class="dot" id="dot"></span><span id="statusText">Ready</span></div>
+    <div class="pad">
+      <button class="up" data-key="ArrowUp" aria-label="Up">▲</button>
+      <button class="left" data-key="ArrowLeft" aria-label="Left">◀</button>
+      <button class="enter" data-key="Enter" aria-label="Enter">ENTER</button>
+      <button class="right" data-key="ArrowRight" aria-label="Right">▶</button>
+      <button class="down" data-key="ArrowDown" aria-label="Down">▼</button>
+    </div>
+    <div class="pad-actions">
+      <button data-key="Home" aria-label="Home">HOME</button>
+      <button data-key="Back" aria-label="Back">BACK</button>
+    </div>
+
+    <div class="help-overlay" id="helpOverlay">
+      <div class="help-card">
+        <h2>How to use</h2>
+        <p>Use the D-Pad to move between cards. ENTER launches a program or confirms a dialog. HOME returns to the game row, BACK closes the current panel.</p>
+        <p>Keep this page open while controlling TitanDesk on the same Wi-Fi.</p>
+        <button id="helpClose">Got it</button>
+      </div>
+    </div>
+
+    <script>
+      const dot = document.getElementById('dot');
+      const statusText = document.getElementById('statusText');
+      const helpOverlay = document.getElementById('helpOverlay');
+      let busy = false;
+
+      function openHelp() { helpOverlay.classList.add('open'); }
+      function closeHelp() { helpOverlay.classList.remove('open'); localStorage.setItem('titandesk-remote-help', '1'); }
+      document.getElementById('helpBtn').addEventListener('pointerdown', (event) => { event.preventDefault(); openHelp(); });
+      document.getElementById('helpClose').addEventListener('pointerdown', (event) => { event.preventDefault(); closeHelp(); });
+      if (!localStorage.getItem('titandesk-remote-help')) openHelp();
+
+      async function sendKey(key, button) {
+        if (busy) return;
+        busy = true;
+        button.classList.add('active');
+        try {
+          const response = await fetch('/key/' + encodeURIComponent(key), { cache: 'no-store' });
+          if (!response.ok) throw new Error('Request failed');
+          dot.classList.remove('off');
+          statusText.textContent = 'Sent: ' + key;
+        } catch (error) {
+          dot.classList.add('off');
+          statusText.textContent = 'Connection lost';
+        } finally {
+          setTimeout(() => button.classList.remove('active'), 130);
+          busy = false;
+        }
+      }
+
+      document.querySelectorAll('button[data-key]').forEach((button) => {
+        button.addEventListener('pointerdown', (event) => {
+          event.preventDefault();
+          sendKey(button.dataset.key, button);
+        });
+      });
+    </script>
+  </body>
+</html>
