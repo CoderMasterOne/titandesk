@@ -152,8 +152,9 @@
 
       function openHelp() { helpOverlay.classList.add('open'); }
       function closeHelp() { helpOverlay.classList.remove('open'); localStorage.setItem('titandesk-remote-help', '1'); }
-      document.getElementById('helpBtn').addEventListener('pointerdown', (event) => { event.preventDefault(); openHelp(); });
-      document.getElementById('helpClose').addEventListener('pointerdown', (event) => { event.preventDefault(); closeHelp(); });
+      function haptic() { if ('vibrate' in navigator && navigator.vibrate) { try { navigator.vibrate(15); } catch (error) {} } }
+      document.getElementById('helpBtn').addEventListener('pointerdown', (event) => { event.preventDefault(); haptic(); openHelp(); });
+      document.getElementById('helpClose').addEventListener('pointerdown', (event) => { event.preventDefault(); haptic(); closeHelp(); });
       if (!localStorage.getItem('titandesk-remote-help')) openHelp();
 
       async function sendKey(key, button) {
@@ -177,6 +178,7 @@
       document.querySelectorAll('button[data-key]').forEach((button) => {
         button.addEventListener('pointerdown', (event) => {
           event.preventDefault();
+          haptic();
           sendKey(button.dataset.key, button);
         });
       });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readDir } from "@tauri-apps/plugin-fs";
 import { openPath } from "@tauri-apps/plugin-opener";
@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import xboxIcon from "./assets/xbox.png";
 import youtubeIcon from "./assets/youtube.png";
-import musicIcon from "./assets/music.png";
+import videoLogo from "./assets/video.png";
 import "./App.css";
 
 type VideoItem = {
@@ -61,9 +61,21 @@ type Section = "game" | "video" | "music";
 const SECTION_ANGLE: Record<Section, number> = { game: 0, video: -90, music: 90 };
 
 const STORAGE_KEY = "titandesk-config";
+const REMOTE_PORT = 8765;
+const FAVORITES_ID = "__favorites__";
 const VIDEO_EXTS = [".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".rmvb", ".rm", ".3gp", ".mpeg", ".mpg"];
 const MUSIC_EXTS = [".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".wma", ".ape", ".aiff"];
 const MAX_SCAN_DEPTH = 8;
+const KEY_ALIAS: Record<string, string> = {
+  ArrowUp: "ArrowUp",
+  ArrowDown: "ArrowDown",
+  ArrowLeft: "ArrowLeft",
+  ArrowRight: "ArrowRight",
+  Up: "ArrowUp",
+  Down: "ArrowDown",
+  Left: "ArrowLeft",
+  Right: "ArrowRight",
+};
 
 const emptyConfig: AppConfig = {
   videoDirs: [],
@@ -365,6 +377,23 @@ const NoteIcon = () => (
   </svg>
 );
 
+const MusicAppIcon = () => (
+  <svg className="music-app-icon" viewBox="0 0 48 48" aria-hidden="true">
+    <defs>
+      <linearGradient id="musicAppBg" x1="0" y1="0" x2="0.35" y2="1">
+        <stop offset="0" stopColor="#5bb8ff" />
+        <stop offset="1" stopColor="#1f83ea" />
+      </linearGradient>
+    </defs>
+    <rect width="48" height="48" rx="11" fill="url(#musicAppBg)" />
+    <g fill="#ffffff">
+      <circle cx="17.5" cy="31.3" r="6.4" />
+      <rect x="21.6" y="10.4" width="4.9" height="21.4" rx="2.45" />
+    </g>
+    <path d="M24 12.4l8.4 2.7" stroke="#ffffff" strokeWidth="5.4" strokeLinecap="round" fill="none" />
+  </svg>
+);
+
 const PlaylistIcon = () => (
   <svg className="note-icon" viewBox="0 0 24 24" aria-hidden="true">
     <g fill="url(#shineGreen)">
@@ -376,31 +405,62 @@ const PlaylistIcon = () => (
   </svg>
 );
 
+const FavoritesIcon = () => (
+  <svg className="favorites-icon" viewBox="0 0 48 48" aria-hidden="true">
+    <defs>
+      <linearGradient id="favRing" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stopColor="#f0455a" />
+        <stop offset="0.5" stopColor="#b23bd6" />
+        <stop offset="1" stopColor="#3fb6f0" />
+      </linearGradient>
+      <linearGradient id="favNote" x1="0" y1="0" x2="0.6" y2="1">
+        <stop offset="0" stopColor="#f0455a" />
+        <stop offset="0.5" stopColor="#b23bd6" />
+        <stop offset="1" stopColor="#3fb6f0" />
+      </linearGradient>
+      <clipPath id="favClip">
+        <circle cx="24" cy="24" r="23" />
+      </clipPath>
+    </defs>
+    <g clipPath="url(#favClip)">
+      <circle cx="24" cy="24" r="23" fill="url(#favRing)" />
+      <circle cx="24" cy="24" r="19.5" fill="#eef1f8" />
+      <g fill="url(#favNote)">
+        <ellipse cx="17.5" cy="31" rx="4.6" ry="3.7" />
+        <ellipse cx="28.5" cy="29" rx="4.6" ry="3.7" />
+        <rect x="20.6" y="13" width="3" height="18" />
+        <rect x="31.6" y="11" width="3" height="18" />
+        <path d="M20.6 13 L34.6 11 L34.6 15.5 L20.6 17.5 Z" />
+      </g>
+    </g>
+  </svg>
+);
+
+const MusicListIcon = () => (
+  <svg className="music-list-icon" viewBox="0 0 48 48" aria-hidden="true">
+    <defs>
+      <linearGradient id="musicListBg" x1="0" y1="0" x2="0.4" y2="1">
+        <stop offset="0" stopColor="#8a5cf0" />
+        <stop offset="1" stopColor="#5b3fd6" />
+      </linearGradient>
+    </defs>
+    <rect width="48" height="48" rx="12" fill="url(#musicListBg)" />
+    <g fill="#ffffff">
+      <rect x="8" y="12" width="24" height="4.4" rx="2.2" />
+      <rect x="8" y="21" width="18" height="4.4" rx="2.2" />
+      <rect x="8" y="30" width="12" height="4.4" rx="2.2" />
+      <ellipse cx="30" cy="33" rx="4.8" ry="4.2" />
+      <rect x="33" y="15" width="3.4" height="18" />
+      <path d="M33 15 q7 1.6 7 8 q-1.8 -4.4 -7 -5.2 z" />
+    </g>
+  </svg>
+);
+
 const FolderIcon = () => (
   <svg className="folder-icon" viewBox="0 0 24 24" aria-hidden="true">
     <path d="M2 6.5A1.5 1.5 0 0 1 3.5 5h5l1.8 2h9.2A1.5 1.5 0 0 1 21 8.5v10A1.5 1.5 0 0 1 19.5 20h-16A1.5 1.5 0 0 1 2 18.5z" fill="url(#shineFolderBack)" />
     <path d="M2 9.2h20v9.3A1.5 1.5 0 0 1 20.5 20h-17A1.5 1.5 0 0 1 2 18.5z" fill="url(#shineFolderFront)" />
     <rect x="2.9" y="9.7" width="18.2" height="1.1" rx="0.55" fill="#ffffff" fillOpacity="0.9" />
-  </svg>
-);
-
-const FilmIcon = () => (
-  <svg className="film-icon" viewBox="0 0 24 24" aria-hidden="true">
-    <defs>
-      <linearGradient id="filmHole" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0.42" stopColor="#8cc4e2" />
-        <stop offset="0.58" stopColor="#3f4f68" />
-      </linearGradient>
-    </defs>
-    <circle cx="12" cy="12" r="11" fill="url(#shineCyan)" />
-    <circle cx="12" cy="12" r="7.9" fill="#ffffff" />
-    <g fill="url(#filmHole)" stroke="#2f3d52" strokeWidth="0.35">
-      <circle cx="12" cy="7.9" r="1.6" />
-      <circle cx="8.3" cy="10.35" r="1.6" />
-      <circle cx="15.7" cy="10.35" r="1.6" />
-      <circle cx="8.9" cy="15" r="1.6" />
-      <circle cx="15.1" cy="15" r="1.6" />
-    </g>
   </svg>
 );
 
@@ -422,7 +482,7 @@ const Dice = ({ section }: { section: Section }) => (
       <div className="dice-face dice-face--front"><img src={xboxIcon} alt="" /></div>
       <div className="dice-face dice-face--back"><PlusIcon /></div>
       <div className="dice-face dice-face--right"><img src={youtubeIcon} alt="" /></div>
-      <div className="dice-face dice-face--left"><img src={musicIcon} alt="" /></div>
+      <div className="dice-face dice-face--left"><MusicAppIcon /></div>
       <div className="dice-face dice-face--top"><span className="dice-letter">T</span></div>
       <div className="dice-face dice-face--bottom"><span className="dice-dot" /></div>
     </div>
@@ -466,6 +526,8 @@ function MainApp() {
   const lastRemoteKey = useRef<{ key: string; time: number }>({ key: "", time: 0 });
   const [keyboardCard, setKeyboardCard] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<Section>("game");
+  const activeSectionRef = useRef<Section>("game");
+  const [navDir, setNavDir] = useState<"up" | "down" | null>(null);
   const [selectedGamePath, setSelectedGamePath] = useState<string | null>(null);
   const [gameIcons, setGameIcons] = useState<Record<string, string>>({});
   const [videoDurations, setVideoDurations] = useState<Record<string, number>>({});
@@ -488,6 +550,15 @@ function MainApp() {
   const [playingMusicFolder, setPlayingMusicFolder] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const gameStripRef = useRef<HTMLDivElement>(null);
+
+  const closeAllOverlays = useCallback(() => {
+    setConfirmDialog(null);
+    setShowAddDialog(false);
+    setEpisodeFolder(null);
+    setMusicFolderDialog(null);
+    setShowSettings(false);
+    setShowQr(false);
+  }, []);
 
   const selectedGame = useMemo(
     () => config.games.find((game) => game.path === selectedGamePath) ?? config.games[0] ?? null,
@@ -541,46 +612,63 @@ function MainApp() {
   }, [notice]);
 
   useEffect(() => {
-    const handleMouseMove = (event: MouseEvent) => {
-      setShowSettingsButton(event.clientX > window.innerWidth - 130 && event.clientY < 90);
-    };
-    window.addEventListener("mousemove", handleMouseMove);
-    return () => window.removeEventListener("mousemove", handleMouseMove);
-  }, []);
-
-  useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     void listen<string>("remote-key", (event) => {
       const now = Date.now();
-      if (event.payload === lastRemoteKey.current.key && now - lastRemoteKey.current.time < 180) return;
+      if (event.payload === lastRemoteKey.current.key && now - lastRemoteKey.current.time < 120) return;
       lastRemoteKey.current = { key: event.payload, time: now };
       if (event.payload === "Home") {
-        setConfirmDialog(null);
-        setShowAddDialog(false);
-        setEpisodeFolder(null);
-        setMusicFolderDialog(null);
-        setShowSettings(false);
-        setShowQr(false);
+        closeAllOverlays();
         document.querySelector<HTMLElement>(".game-card")?.focus();
         return;
       }
       if (event.payload === "Back") {
-        setConfirmDialog(null);
-        setShowAddDialog(false);
-        setEpisodeFolder(null);
-        setMusicFolderDialog(null);
-        setShowSettings(false);
-        setShowQr(false);
+        closeAllOverlays();
         return;
       }
       window.dispatchEvent(new KeyboardEvent("keydown", { key: event.payload, bubbles: true }));
     }).then((dispose) => {
-      unlisten = dispose;
+      // Guard against React StrictMode's mount→unmount→mount: if the effect was
+      // already cleaned up before the async subscription resolved, dispose now so
+      // we don't keep a duplicate listener (which would fire every key twice).
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
     void invoke<string>("get_local_ip").then(setRemoteIp).catch(console.error);
     void invoke<string>("get_remote_qr").then(setQrSvg).catch(console.error);
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [closeAllOverlays]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void listen<string>("gamepad-key", (event) => {
+      if (disposed) return;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: event.payload, bubbles: true }));
+    }).then((dispose) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
+
+  useEffect(() => {
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (!confirmDialog && !showAddDialog && !episodeFolder && !musicFolderDialog && !showSettings && !showQr) return;
+      event.preventDefault();
+      closeAllOverlays();
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [confirmDialog, showAddDialog, episodeFolder, musicFolderDialog, showSettings, showQr, closeAllOverlays]);
 
   useEffect(() => {
     if (!playingVideo) return;
@@ -639,6 +727,7 @@ function MainApp() {
     const probe = document.createElement("video");
     probe.preload = "metadata";
     const results: Record<string, number> = {};
+    let detachListeners: (() => void) | null = null;
     const loadOne = (index: number) => {
       if (cancelled || index >= paths.length) {
         if (!cancelled && Object.keys(results).length > 0) {
@@ -649,17 +738,18 @@ function MainApp() {
       const path = paths[index];
       const onLoaded = () => {
         if (Number.isFinite(probe.duration) && probe.duration > 0) results[path] = probe.duration;
-        cleanup();
+        detachListeners?.();
         loadOne(index + 1);
       };
       const onError = () => {
-        cleanup();
+        detachListeners?.();
         loadOne(index + 1);
       };
       const cleanup = () => {
         probe.removeEventListener("loadedmetadata", onLoaded);
         probe.removeEventListener("error", onError);
       };
+      detachListeners = cleanup;
       probe.addEventListener("loadedmetadata", onLoaded);
       probe.addEventListener("error", onError);
       probe.src = convertFileSrc(path);
@@ -667,6 +757,7 @@ function MainApp() {
     loadOne(0);
     return () => {
       cancelled = true;
+      detachListeners?.();
       probe.removeAttribute("src");
     };
   }, [config.videoHistory]);
@@ -703,12 +794,33 @@ function MainApp() {
   }, []);
 
   useEffect(() => {
+    activeSectionRef.current = activeSection;
+  }, [activeSection]);
+
+  useEffect(() => {
     const FOCUSABLE = 'button, [role="button"], [tabindex], input';
     let mouseX = window.innerWidth / 2;
     let mouseY = window.innerHeight / 2;
+    let hoverFrame = 0;
     const handleMouseMove = (event: MouseEvent) => {
       mouseX = event.clientX;
       mouseY = event.clientY;
+      if (hoverFrame) return;
+      hoverFrame = window.requestAnimationFrame(() => {
+        hoverFrame = 0;
+        const x = mouseX;
+        const y = mouseY;
+        setShowSettingsButton((prev) => {
+          const next = x > window.innerWidth - 130 && y < 90;
+          return prev === next ? prev : next;
+        });
+        const active = document.activeElement as HTMLElement | null;
+        if (active && ["INPUT", "TEXTAREA"].includes(active.tagName)) return;
+        const card = document
+          .elementFromPoint(x, y)
+          ?.closest<HTMLElement>(".game-card, .media-card");
+        if (card && card !== active) card.focus();
+      });
     };
 
     const isVisible = (el: HTMLElement) => {
@@ -779,64 +891,195 @@ function MainApp() {
         return;
       }
 
-      const dir = DIRECTIONS[event.key];
-      if (!dir) return;
+      const navKey = KEY_ALIAS[event.key];
+      if (!navKey) return;
       event.preventDefault();
 
+      const dir = DIRECTIONS[navKey];
       const overlay = getOverlay();
-      const items: HTMLElement[] = overlay
-        ? getFocusables()
-        : Array.from(
-            document.querySelectorAll<HTMLElement>(
-              ".game-card, .media-card, .media-card-wrap.keyboard-open .card-float",
-            ),
-          ).filter(isVisible);
-      if (items.length === 0) return;
 
-      if (!active || active === document.body || !items.includes(active)) {
-        (overlay ? nearestTo(items, mouseX, mouseY) : items[0])?.focus();
+      // ---- overlays (modals / settings) keep geometric navigation ----
+      if (overlay) {
+        const modalItems = getFocusables();
+        if (modalItems.length === 0) return;
+        if (!active || active === document.body || !modalItems.includes(active)) {
+          nearestTo(modalItems, mouseX, mouseY)?.focus();
+          return;
+        }
+        const from = centerOf(active);
+        let best: HTMLElement | null = null;
+        let bestScore = Infinity;
+        for (const el of modalItems) {
+          if (el === active || active.contains(el)) continue;
+          const c = centerOf(el);
+          const dx = c.x - from.x;
+          const dy = c.y - from.y;
+          const along = dx * dir[0] + dy * dir[1];
+          if (along <= 4) continue;
+          const perp = Math.abs(dx * dir[1] - dy * dir[0]);
+          const score = along + perp * 2.2;
+          if (score < bestScore) {
+            bestScore = score;
+            best = el;
+          }
+        }
+        if (!best) best = nearestTo(modalItems.filter((el) => el !== active), from.x, from.y);
+        best?.focus();
         return;
       }
 
-      if (dir[0] === 0 && active.classList.contains("card-float")) {
-        const wrap = active.closest(".media-card-wrap");
-        const sibling = Array.from(wrap?.querySelectorAll<HTMLElement>(".card-float") ?? []).find(
-          (el) => el !== active && isVisible(el),
-        );
-        if (sibling) {
-          sibling.focus();
-          return;
+      const isVertical = navKey === "ArrowUp" || navKey === "ArrowDown";
+      const isFloat = !!active?.classList.contains("card-float");
+
+      // When a card's action buttons are open (after Enter), Right steps
+      // onto the Shuffle / List buttons and Left steps back to the card.
+      if (!isVertical) {
+        const wrap = active?.closest<HTMLElement>(".media-card-wrap");
+        if (wrap?.classList.contains("keyboard-open")) {
+          const floats = Array.from(wrap.querySelectorAll<HTMLElement>(".card-float")).filter(isVisible);
+          if (isFloat) {
+            const floatIndex = floats.indexOf(active!);
+            const nextFloat = navKey === "ArrowRight" ? floats[floatIndex + 1] : floats[floatIndex - 1];
+            if (nextFloat) {
+              nextFloat.focus();
+              return;
+            }
+            if (navKey === "ArrowLeft") {
+              wrap.querySelector<HTMLElement>(".media-card")?.focus();
+              return;
+            }
+          } else if (navKey === "ArrowRight" && floats.length > 0) {
+            const card = wrap.querySelector<HTMLElement>(".media-card");
+            if (card && (active === card || card.contains(active))) {
+              floats[0].focus();
+              return;
+            }
+          }
         }
       }
 
-      const from = centerOf(active);
-      const activeRow = active.closest(".game-cards, .media-scroller");
-      let best: HTMLElement | null = null;
-      let bestScore = Infinity;
-      for (const el of items) {
-        if (el === active || active.contains(el)) continue;
-        if (!overlay) {
-          const row = el.closest(".game-cards, .media-scroller");
-          const sameRow = row !== null && row === activeRow;
-          if (dir[1] === 0 && !sameRow) continue;
-          if (dir[0] === 0 && sameRow) continue;
+
+      // Up / Down move one visual row inside the current section first
+      // (e.g. card 1 -> card 6); only at the top/bottom row do they
+      // switch to the previous/next section.
+      if (isVertical) {
+        // While on an open card's action buttons, Up / Down toggle between them.
+        if (isFloat) {
+          const openWrap = active!.closest<HTMLElement>(".media-card-wrap.keyboard-open");
+          if (openWrap) {
+            const openFloats = Array.from(openWrap.querySelectorAll<HTMLElement>(".card-float")).filter(isVisible);
+            const openIndex = openFloats.indexOf(active!);
+            const nextFloat = navKey === "ArrowDown" ? openFloats[openIndex + 1] : openFloats[openIndex - 1];
+            if (nextFloat) {
+              nextFloat.focus();
+              return;
+            }
+          }
         }
-        const c = centerOf(el);
-        const dx = c.x - from.x;
-        const dy = c.y - from.y;
-        const along = dx * dir[0] + dy * dir[1];
-        if (along <= 4) continue;
-        const perp = Math.abs(dx * dir[1] - dy * dir[0]);
-        const score = along + perp * 2.2;
-        if (score < bestScore) {
-          bestScore = score;
-          best = el;
+        const row =
+          active?.closest<HTMLElement>(".game-cards, .media-scroller") ??
+          document.querySelector<HTMLElement>(".section-row.is-active .game-cards, .section-row.is-active .media-scroller");
+        if (row) {
+          const cards = Array.from(row.querySelectorAll<HTMLElement>(".game-card, .media-card")).filter(isVisible);
+          let index = -1;
+          if (active) {
+            if (isFloat) {
+              const ownerCard = active.closest(".media-card-wrap")?.querySelector<HTMLElement>(".media-card");
+              if (ownerCard) index = cards.indexOf(ownerCard);
+            } else {
+              index = cards.indexOf(active);
+              if (index < 0) index = cards.findIndex((el) => el.contains(active));
+            }
+          }
+          if (index >= 0) {
+            const centerY = (el: HTMLElement) => {
+              const rect = el.getBoundingClientRect();
+              return rect.top + rect.height / 2;
+            };
+            const ys = cards.map(centerY);
+            const sorted = [...ys].sort((a, b) => a - b);
+            const rowCenters: number[] = [];
+            for (const y of sorted) {
+              const last = rowCenters[rowCenters.length - 1];
+              if (last === undefined || y - last > 80) rowCenters.push(y);
+            }
+            const rowOf = (y: number) => {
+              let best = 0;
+              let bestDistance = Infinity;
+              rowCenters.forEach((center, i) => {
+                const distance = Math.abs(y - center);
+                if (distance < bestDistance) {
+                  bestDistance = distance;
+                  best = i;
+                }
+              });
+              return best;
+            };
+            const currentRow = rowOf(ys[index]);
+            const nextRow = currentRow + (navKey === "ArrowDown" ? 1 : -1);
+            if (nextRow >= 0 && nextRow < rowCenters.length) {
+              const currentLeft = cards[index].getBoundingClientRect().left;
+              const candidates = cards.filter((_, i) => rowOf(ys[i]) === nextRow);
+              let targetCard = candidates[0];
+              let bestDistance = Infinity;
+              for (const el of candidates) {
+                const distance = Math.abs(el.getBoundingClientRect().left - currentLeft);
+                if (distance < bestDistance) {
+                  bestDistance = distance;
+                  targetCard = el;
+                }
+              }
+              targetCard?.focus();
+              targetCard?.scrollIntoView({ block: "nearest", inline: "nearest" });
+              return;
+            }
+          }
+        }
+        const order: Section[] = ["game", "video", "music"];
+        const current = order.indexOf(activeSectionRef.current);
+        const delta = navKey === "ArrowDown" ? 1 : -1;
+        const next = Math.min(order.length - 1, Math.max(0, current + delta));
+        if (next === current) return;
+        const target = order[next];
+        setNavDir(delta > 0 ? "down" : "up");
+        setActiveSection(target);
+        requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLElement>(`[data-section="${target}"] .game-card, [data-section="${target}"] .media-card`)
+            ?.focus();
+        });
+        return;
+      }
+
+      // Left / Right move exactly one card at a time within the active row,
+      // using DOM order so focus never leaps to the far end of the list.
+      const row =
+        active?.closest<HTMLElement>(".game-cards, .media-scroller") ??
+        document.querySelector<HTMLElement>(".section-row.is-active .game-cards, .section-row.is-active .media-scroller");
+      if (!row) return;
+      const cards = Array.from(row.querySelectorAll<HTMLElement>(".game-card, .media-card")).filter(isVisible);
+      if (cards.length === 0) return;
+
+      let index = -1;
+      if (active) {
+        if (isFloat) {
+          const ownerCard = active.closest(".media-card-wrap")?.querySelector<HTMLElement>(".media-card");
+          if (ownerCard) index = cards.indexOf(ownerCard);
+        } else {
+          index = cards.indexOf(active);
+          if (index < 0) index = cards.findIndex((el) => el.contains(active));
         }
       }
-      if (!best) best = nearestTo(items.filter((el) => el !== active), from.x, from.y);
-      if (best) {
-        best.focus();
-        best.scrollIntoView({ block: "nearest", inline: "nearest" });
+      // Nothing focused yet: select the first card instead of jumping around.
+      if (index < 0) {
+        cards[0].focus();
+        return;
+      }
+
+      const targetCard = navKey === "ArrowRight" ? cards[index + 1] : cards[index - 1];
+      if (targetCard) {
+        targetCard.focus();
+        targetCard.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     };
 
@@ -845,6 +1088,7 @@ function MainApp() {
     return () => {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("keydown", handleKeyDown);
+      if (hoverFrame) window.cancelAnimationFrame(hoverFrame);
     };
   }, []);
 
@@ -1110,7 +1354,7 @@ function MainApp() {
   };
 
   const openFavoritesList = () => {
-    setMusicFolderDialog({ path: "__favorites__", name: "My Favorites", files: config.musicQueue });
+    setMusicFolderDialog({ path: FAVORITES_ID, name: "My Favorites", files: config.musicQueue });
     setMusicSearch("");
     setKeyboardCard(null);
   };
@@ -1248,6 +1492,13 @@ function MainApp() {
   const miniMode: "video" | "music" | null = playingVideo ? "video" : currentSong ? "music" : null;
   const miniPath = miniMode === "video" ? playingVideo?.path ?? "" : currentSong;
 
+  const sectionClass = (section: Section) => {
+    if (activeSection !== section) return "";
+    if (navDir === "down") return "is-active enter-down";
+    if (navDir === "up") return "is-active enter-up";
+    return "is-active";
+  };
+
   return (
     <div className="app-shell" onContextMenu={handleContextMenu}>
       <IconShineDefs />
@@ -1278,8 +1529,9 @@ function MainApp() {
         </div>
       </header>
 
+      <main className="stage">
       <section
-        className="game-strip"
+        className={`game-strip section-row ${sectionClass("game")}`}
         data-section="game"
         onMouseEnter={() => setActiveSection("game")}
         onFocusCapture={() => setActiveSection("game")}
@@ -1287,7 +1539,6 @@ function MainApp() {
       >
         <div className="strip-heading">
           <SectionLabel label="GAMES" />
-          <span className="section-meta">{config.games.length} in library</span>
         </div>
         <div className="game-cards" ref={gameStripRef}>
           {config.games.map((game) => {
@@ -1327,7 +1578,7 @@ function MainApp() {
       </section>
 
       <section
-        className="media-row"
+        className={`media-row section-row ${sectionClass("video")}`}
         data-section="video"
         onMouseEnter={() => setActiveSection("video")}
         onFocusCapture={() => setActiveSection("video")}
@@ -1346,8 +1597,7 @@ function MainApp() {
             return (
               <button className="media-card" key={entry.path} onClick={() => requestPlayVideo(entry.path)}>
                 <span className="thumb thumb-history">
-                  <FilmIcon />
-                  <span className="thumb-badge">{percent !== null ? `CONTINUE · ${percent}%` : "CONTINUE"}</span>
+                  <span className="thumb-glass"><img src={videoLogo} alt="" /></span>
                   {percent !== null && (
                     <span className="thumb-progress"><i style={{ width: `${percent}%` }} /></span>
                   )}
@@ -1361,8 +1611,7 @@ function MainApp() {
             <div className="media-card-wrap" key={folder.path}>
               <button className="media-card" onClick={() => openVideoFolder(folder)}>
                 <span className="thumb thumb-folder">
-                  <FolderIcon />
-                  <span className="thumb-badge">{folder.files.length > 1 ? "SERIES" : "MOVIE"}</span>
+                  <span className="thumb-glass"><FolderIcon /></span>
                 </span>
                 <MarqueeText className="card-title" text={folder.name} />
                 <span className="card-meta">{folder.files.length > 1 ? `${folder.files.length} episodes` : "Film"}</span>
@@ -1387,7 +1636,7 @@ function MainApp() {
       </section>
 
       <section
-        className="media-row music-row"
+        className={`media-row music-row section-row ${sectionClass("music")}`}
         data-section="music"
         onMouseEnter={() => setActiveSection("music")}
         onFocusCapture={() => setActiveSection("music")}
@@ -1404,17 +1653,6 @@ function MainApp() {
             >
               <SearchIcon />
             </button>
-            <button className="icon-btn" title="Next track" aria-label="Next track" onClick={playNextFavorite}>
-              <NextIcon />
-            </button>
-            <button
-              className="icon-btn"
-              title={playMode === "queue" && musicPlaying ? "Pause" : "Play favorites"}
-              aria-label={playMode === "queue" && musicPlaying ? "Pause" : "Play favorites"}
-              onClick={toggleFavoritesPlayback}
-            >
-              {playMode === "queue" && musicPlaying ? <PauseIcon /> : <PlayIcon />}
-            </button>
           </div>
         </div>
         {showMusicSearch && (
@@ -1430,7 +1668,7 @@ function MainApp() {
         <div className="media-scroller">
           {config.musicQueue.length > 0 && (
             <div
-              className={`media-card-wrap ${keyboardCard === "__favorites__" ? "keyboard-open" : ""}`}
+              className={`media-card-wrap ${keyboardCard === FAVORITES_ID ? "keyboard-open" : ""}`}
               onMouseLeave={() => setKeyboardCard(null)}
             >
               <button
@@ -1441,12 +1679,11 @@ function MainApp() {
                   if (event.key !== "Enter") return;
                   event.preventDefault();
                   event.stopPropagation();
-                  setKeyboardCard(keyboardCard === "__favorites__" ? null : "__favorites__");
+                  setKeyboardCard(keyboardCard === FAVORITES_ID ? null : FAVORITES_ID);
                 }}
               >
                 <span className="thumb thumb-music">
-                  <PlaylistIcon />
-                  <span className="thumb-badge">FAVORITES</span>
+                  <span className={`thumb-glass ${musicPlaying && currentSong !== "" && config.musicQueue.includes(currentSong) && playMode !== "folder" ? "playing" : ""}`}><FavoritesIcon /></span>
                 </span>
                 <span className="card-title">My Favorites</span>
                 <span className="card-meta">{config.musicQueue.length} tracks</span>
@@ -1507,8 +1744,7 @@ function MainApp() {
                     }}
                   >
                     <span className="thumb thumb-music">
-                      <NoteIcon />
-                      <span className="thumb-badge">PLAYLIST</span>
+                      <span className={`thumb-glass ${playingMusicFolder === folder.path && playMode === "folder" && musicPlaying ? "playing" : ""}`}><MusicListIcon /></span>
                     </span>
                     <MarqueeText className="card-title" text={folder.name} />
                     <span className="card-meta">
@@ -1549,6 +1785,42 @@ function MainApp() {
           )}
         </div>
       </section>
+
+      {activeSection !== "game" && (
+        <button
+          className="page-hint page-hint-up"
+          title="Previous section"
+          aria-label="Previous section"
+          onClick={() => {
+            setNavDir("up");
+            setActiveSection((prev) => (prev === "music" ? "video" : "game"));
+          }}
+        >
+          <span className="page-hint-chevron">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 15l6-6 6 6" />
+            </svg>
+          </span>
+        </button>
+      )}
+      {activeSection !== "music" && (
+        <button
+          className="page-hint page-hint-down"
+          title="Next section"
+          aria-label="Next section"
+          onClick={() => {
+            setNavDir("down");
+            setActiveSection((prev) => (prev === "game" ? "video" : "music"));
+          }}
+        >
+          <span className="page-hint-chevron">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </span>
+        </button>
+      )}
+      </main>
 
       {miniMode && miniPath && (
         <div className="mini-player">
@@ -1678,7 +1950,21 @@ function MainApp() {
                       {getFileName(path)}
                     </span>
                     <div className="track-actions">
-                      <button className="icon-btn" title="Play" aria-label="Play track" onClick={() => playSong(path)}>
+                      <button
+                        className="icon-btn"
+                        title="Play"
+                        aria-label="Play track"
+                        onClick={() => {
+                          if (musicFolderDialog.path === FAVORITES_ID) {
+                            playSong(path, "queue");
+                          } else {
+                            setFolderPlayList(musicFolderDialog.files);
+                            setFolderPlayIndex(musicFolderDialog.files.indexOf(path));
+                            setPlayingMusicFolder(musicFolderDialog.path);
+                            playSong(path, "folder");
+                          }
+                        }}
+                      >
                         <PlayIcon />
                       </button>
                       {config.musicQueue.includes(path) ? (
@@ -1710,7 +1996,7 @@ function MainApp() {
               </button>
             </div>
             <div className="qr-code" dangerouslySetInnerHTML={{ __html: qrSvg }} />
-            <p className="qr-url">http://{remoteIp || "YOUR-PC-IP"}:8765</p>
+            <p className="qr-url">http://{remoteIp || "YOUR-PC-IP"}:{REMOTE_PORT}</p>
             <p className="settings-tip">Scan with your phone on the same Wi-Fi to open the controller.</p>
           </div>
         </div>
@@ -1731,7 +2017,7 @@ function MainApp() {
                   <h3>Remote control</h3>
                 </div>
                 <p className="settings-tip">Open this address on your phone while connected to the same Wi-Fi.</p>
-                <div className="remote-url">http://{remoteIp || "YOUR-PC-IP"}:8765</div>
+                <div className="remote-url">http://{remoteIp || "YOUR-PC-IP"}:{REMOTE_PORT}</div>
               </section>
 
               <section className="settings-section">
