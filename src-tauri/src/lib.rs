@@ -1,150 +1,153 @@
-use std::io::{Read, Write};
-use std::net::{TcpListener, UdpSocket};
 use std::sync::Mutex;
-use std::thread;
-use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
-const REMOTE_HTML: &str = include_str!("../../remote.html");
-const REMOTE_PORT: u16 = 8765;
-
-fn write_http(stream: &mut std::net::TcpStream, status: &str, content_type: &str, body: &[u8]) {
-    let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-        status,
-        content_type,
-        body.len()
-    );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
-}
-
-fn start_remote_server(app: tauri::AppHandle) {
-    thread::spawn(move || {
-        let listener = match TcpListener::bind(("0.0.0.0", REMOTE_PORT)) {
-            Ok(listener) => listener,
-            Err(error) => {
-                eprintln!("Remote control server failed to bind port {}: {}", REMOTE_PORT, error);
-                return;
-            }
-        };
-
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut buffer = [0u8; 4096];
-            let read = stream.read(&mut buffer).unwrap_or(0);
-            if read == 0 {
-                continue;
-            }
-            let request = String::from_utf8_lossy(&buffer[..read]);
-            let request_line = request.lines().next().unwrap_or("");
-            if let Some(encoded) = request_line.strip_prefix("GET /key/") {
-                let key = encoded.split_whitespace().next().unwrap_or("");
-                let _ = app.emit("remote-key", key.to_string());
-                write_http(&mut stream, "200 OK", "application/json", b"{\"ok\":true}");
-            } else if request_line.starts_with("GET /") {
-                write_http(
-                    &mut stream,
-                    "200 OK",
-                    "text/html; charset=utf-8",
-                    REMOTE_HTML.as_bytes(),
-                );
-            } else {
-                write_http(&mut stream, "404 Not Found", "text/plain; charset=utf-8", b"Not Found");
-            }
-        }
-    });
-}
-
-#[tauri::command]
-fn get_remote_qr() -> Result<String, String> {
-    use qrcode::types::Color;
-    use qrcode::QrCode;
-    use std::fmt::Write as _;
-
-    let ip = get_local_ip();
-    let host = if ip.contains(':') {
-        format!("[{}]", ip)
-    } else {
-        ip
-    };
-    let url = format!("http://{}:{}", host, REMOTE_PORT);
-    let code = QrCode::new(url.as_bytes()).map_err(|error| error.to_string())?;
-    let width = code.width();
-    let mut svg = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {w} {w}' shape-rendering='crispEdges'><rect width='100%' height='100%' fill='#ffffff'/>",
-        w = width
-    );
-    for y in 0..width {
-        for x in 0..width {
-            if code[(x, y)] == Color::Dark {
-                let _ = write!(svg, "<rect x='{}' y='{}' width='1' height='1' fill='#000000'/>", x, y);
-            }
-        }
-    }
-    svg.push_str("</svg>");
-    Ok(svg)
-}
-
-#[tauri::command]
-fn get_local_ip() -> String {
-    match UdpSocket::bind("0.0.0.0:0") {
-        Ok(socket) => match socket.connect("8.8.8.8:80") {
-            Ok(_) => socket
-                .local_addr()
-                .map(|address| address.ip().to_string())
-                .unwrap_or_else(|_| "127.0.0.1".to_string()),
-            Err(_) => "127.0.0.1".to_string(),
-        },
-        Err(_) => "127.0.0.1".to_string(),
-    }
-}
+#[cfg(windows)]
+mod gamepad;
+mod remote;
 
 #[derive(Default)]
 struct PlayerState(Mutex<Option<std::process::Child>>);
 
-#[tauri::command]
-fn get_game_icon(path: String) -> Result<String, String> {
+#[cfg(windows)]
+fn icon_cache_paths(path: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in path.as_bytes() {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    let output = std::env::temp_dir().join(format!("titandesk-icon-{:016x}.png", hash));
+    let temp = std::env::temp_dir();
+    (
+        temp.join(format!("titandesk-icon-v2-{:016x}.png", hash)),
+        temp.join(format!("titandesk-icon-v2-{:016x}.fail", hash)),
+    )
+}
 
-    if std::fs::metadata(&output).map(|meta| meta.len() > 0).unwrap_or(false) {
-        return Ok(output.to_string_lossy().to_string());
+#[cfg(windows)]
+const ICON_FAIL_RETRY_SECS: u64 = 24 * 60 * 60;
+
+#[cfg(windows)]
+fn fail_marker_is_fresh(fail: &std::path::Path) -> bool {
+    let Ok(modified) = std::fs::metadata(fail).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let Ok(elapsed) = std::time::SystemTime::now().duration_since(modified) else {
+        return false;
+    };
+    elapsed.as_secs() < ICON_FAIL_RETRY_SECS
+}
+
+#[cfg(windows)]
+fn extract_game_icons_blocking(paths: Vec<String>) -> std::collections::HashMap<String, String> {
+    use std::collections::HashMap;
+
+    let mut result = HashMap::new();
+    let mut pending: Vec<(String, std::path::PathBuf)> = Vec::new();
+
+    for path in paths {
+        let (output, fail) = icon_cache_paths(&path);
+        if std::fs::metadata(&output).map(|meta| meta.len() > 0).unwrap_or(false) {
+            result.insert(path, output.to_string_lossy().to_string());
+        } else if fail_marker_is_fresh(&fail) {
+            continue;
+        } else {
+            let _ = std::fs::remove_file(&fail);
+            pending.push((path, output));
+        }
     }
 
-    #[cfg(windows)]
-    {
+    if pending.is_empty() {
+        return result;
+    }
+
+    let mut script = String::from(
+        "Add-Type -AssemblyName System.Drawing; \
+         $code = @'\n\
+         using System;\n\
+         using System.Runtime.InteropServices;\n\
+         public static class TitanIcon {\n\
+           [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)]\n\
+           public static extern uint PrivateExtractIcons(string file, int index, int cx, int cy, IntPtr[] icons, uint[] ids, uint count, uint flags);\n\
+         }\n\
+         '@\n\
+         Add-Type -TypeDefinition $code; \
+         function Resolve-TitanIcon($path) { \
+           $result = @{ path = $path; index = 0 }; \
+           if ([System.IO.Path]::GetExtension($path).ToLowerInvariant() -ne '.lnk') { return $result } \
+           try { \
+             $shell = New-Object -ComObject WScript.Shell; \
+             $shortcut = $shell.CreateShortcut($path); \
+             $loc = $shortcut.IconLocation; \
+             if ($loc) { \
+               $parts = $loc.Split(','); \
+               $iconPath = $parts[0].Trim().Trim('\"'); \
+               $idx = 0; \
+               if ($parts.Length -gt 1) { [void][int]::TryParse($parts[1].Trim(), [ref]$idx) }; \
+               if ($iconPath -and (Test-Path -LiteralPath $iconPath)) { return @{ path = $iconPath; index = $idx } } \
+             } \
+             $target = $shortcut.TargetPath; \
+             if ($target -and (Test-Path -LiteralPath $target)) { return @{ path = $target; index = 0 } } \
+           } catch {}; \
+           return $result \
+         }; ",
+    );
+    for (path, output) in &pending {
         let escaped_path = path.replace('\'', "''");
         let escaped_output = output.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "Add-Type -AssemblyName System.Drawing; $i=[System.Drawing.Icon]::ExtractAssociatedIcon('{}'); if($i){{$i.ToBitmap().Save('{}',[System.Drawing.Imaging.ImageFormat]::Png)}} else {{exit 1}}",
-            escaped_path, escaped_output
-        );
-        let powershell = std::path::Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
-        let mut command = if powershell.exists() {
-            std::process::Command::new(powershell)
-        } else {
-            std::process::Command::new("powershell")
-        };
-        let status = command
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() && output.exists() {
-            return Ok(output.to_string_lossy().to_string());
-        }
-        return Err("Failed to extract the program icon".to_string());
+        script.push_str(&format!(
+            "try {{ \
+               $src = Resolve-TitanIcon '{path}'; \
+               $icons = New-Object IntPtr[] 1; \
+               $ids = New-Object uint32[] 1; \
+               $n = [TitanIcon]::PrivateExtractIcons($src.path, [int]$src.index, 256, 256, $icons, $ids, 1, 0); \
+               if ($n -gt 0 -and $icons[0] -ne [IntPtr]::Zero) {{ \
+                 $ico = [System.Drawing.Icon]::FromHandle($icons[0]); \
+                 $bmp = $ico.ToBitmap(); \
+                 $bmp.Save('{output}', [System.Drawing.Imaging.ImageFormat]::Png); \
+                 $bmp.Dispose(); $ico.Dispose() \
+               }} else {{ \
+                 $i = [System.Drawing.Icon]::ExtractAssociatedIcon($src.path); \
+                 if ($i) {{ $i.ToBitmap().Save('{output}', [System.Drawing.Imaging.ImageFormat]::Png); $i.Dispose() }} \
+               }} \
+             }} catch {{}}; ",
+            path = escaped_path,
+            output = escaped_output
+        ));
     }
 
+    let powershell = std::path::Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = if powershell.exists() {
+        std::process::Command::new(powershell)
+    } else {
+        std::process::Command::new("powershell")
+    };
+    let _ = command
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .status();
+
+    for (path, output) in pending {
+        let (_, fail) = icon_cache_paths(&path);
+        if std::fs::metadata(&output).map(|meta| meta.len() > 0).unwrap_or(false) {
+            result.insert(path, output.to_string_lossy().to_string());
+        } else {
+            let _ = std::fs::write(fail, b"1");
+        }
+    }
+
+    result
+}
+
+#[tauri::command]
+async fn get_game_icons(paths: Vec<String>) -> Result<std::collections::HashMap<String, String>, String> {
+    #[cfg(windows)]
+    {
+        Ok(tauri::async_runtime::spawn_blocking(move || extract_game_icons_blocking(paths))
+            .await
+            .map_err(|error| error.to_string())?)
+    }
     #[cfg(not(windows))]
     {
-        let _ = path;
-        Err("Icon extraction is not supported on this platform".to_string())
+        let _ = paths;
+        Ok(std::collections::HashMap::new())
     }
 }
 
@@ -164,7 +167,6 @@ fn windows_long_path(path: &str) -> String {
 fn open_with_player(
     path: String,
     player: String,
-    seek: String,
     state: tauri::State<'_, PlayerState>,
 ) -> Result<(), String> {
     #[cfg(windows)]
@@ -179,12 +181,8 @@ fn open_with_player(
     if !std::path::Path::new(&check_path).exists() {
         return Err(format!("File not found: {}", normalized_path));
     }
-    let mut args = vec![normalized_path, "/new".to_string(), "/fullscreen".to_string()];
-    if !seek.is_empty() {
-        args.push(format!("/seek={}", seek));
-    }
     let child = std::process::Command::new(player)
-        .args(args)
+        .args([normalized_path.as_str(), "/new", "/fullscreen"])
         .spawn()
         .map_err(|error| error.to_string())?;
     *state.0.lock().map_err(|error| error.to_string())? = Some(child);
@@ -272,264 +270,6 @@ fn hide_player_control(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[cfg(windows)]
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, extra_info: usize);
-    fn GetForegroundWindow() -> *mut std::ffi::c_void;
-    fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, process_id: *mut u32) -> u32;
-}
-
-#[cfg(windows)]
-const MOUSEEVENTF_MOVE: u32 = 0x0001;
-#[cfg(windows)]
-const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
-#[cfg(windows)]
-const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
-#[cfg(windows)]
-const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
-#[cfg(windows)]
-const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
-#[cfg(windows)]
-const MOUSEEVENTF_WHEEL: u32 = 0x0800;
-
-#[cfg(windows)]
-fn send_mouse_event(flags: u32, dx: i32, dy: i32, data: i32) {
-    // Signed values travel through mouse_event's DWORD parameters as two's-complement bit patterns.
-    unsafe {
-        mouse_event(flags, dx as u32, dy as u32, data as u32, 0);
-    }
-}
-
-#[cfg(windows)]
-fn mouse_left_click() {
-    send_mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
-    send_mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0);
-}
-
-#[cfg(windows)]
-fn mouse_right_click() {
-    send_mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0);
-    send_mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0);
-}
-
-#[cfg(windows)]
-fn is_foreground_window_owned_by(pid: u32) -> bool {
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            return false;
-        }
-        let mut owner = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut owner);
-        owner == pid
-    }
-}
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Default)]
-struct XInputGamepad {
-    w_buttons: u16,
-    b_left_trigger: u8,
-    b_right_trigger: u8,
-    s_thumb_lx: i16,
-    s_thumb_ly: i16,
-    s_thumb_rx: i16,
-    s_thumb_ry: i16,
-}
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Default)]
-struct XInputState {
-    dw_packet_number: u32,
-    gamepad: XInputGamepad,
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryA(lp_lib_file_name: *const i8) -> *mut std::ffi::c_void;
-    fn GetProcAddress(h_module: *mut std::ffi::c_void, lp_proc_name: *const i8) -> *mut std::ffi::c_void;
-}
-
-#[cfg(windows)]
-type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
-#[cfg(windows)]
-type TimeBeginPeriodFn = unsafe extern "system" fn(u32) -> u32;
-
-#[cfg(windows)]
-fn enable_high_resolution_timer() {
-    use std::sync::Once;
-    static ENABLE: Once = Once::new();
-    ENABLE.call_once(|| unsafe {
-        let module = LoadLibraryA(b"winmm.dll\0".as_ptr() as *const i8);
-        if module.is_null() {
-            return;
-        }
-        let address = GetProcAddress(module, b"timeBeginPeriod\0".as_ptr() as *const i8);
-        if !address.is_null() {
-            let begin_period: TimeBeginPeriodFn = std::mem::transmute(address);
-            begin_period(1);
-        }
-    });
-}
-
-#[cfg(windows)]
-fn xinput_get_state() -> Option<XInputGetStateFn> {
-    use std::sync::OnceLock;
-    static XINPUT_GET_STATE: OnceLock<XInputGetStateFn> = OnceLock::new();
-    if let Some(func) = XINPUT_GET_STATE.get() {
-        return Some(*func);
-    }
-    unsafe {
-        const LIBRARIES: [&[u8]; 2] = [b"xinput1_4.dll\0", b"xinput9_1_0.dll\0"];
-        for library in LIBRARIES {
-            let module = LoadLibraryA(library.as_ptr() as *const i8);
-            if module.is_null() {
-                continue;
-            }
-            let address = GetProcAddress(module, b"XInputGetState\0".as_ptr() as *const i8);
-            if !address.is_null() {
-                let func: XInputGetStateFn = std::mem::transmute(address);
-                let _ = XINPUT_GET_STATE.set(func);
-                return Some(func);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(windows)]
-fn move_cursor_by(dx: i32, dy: i32) {
-    send_mouse_event(MOUSEEVENTF_MOVE, dx, dy, 0);
-}
-
-#[cfg(windows)]
-fn normalize_stick(value: i32) -> f32 {
-    const DEADZONE: i32 = 7849;
-    const MAX: i32 = 32767;
-    if value.abs() <= DEADZONE {
-        return 0.0;
-    }
-    let sign = if value < 0 { -1.0 } else { 1.0 };
-    (sign * (value.abs() - DEADZONE) as f32 / (MAX - DEADZONE) as f32).clamp(-1.0, 1.0)
-}
-
-#[cfg(windows)]
-fn poll_gamepads(app: tauri::AppHandle) {
-    const DPAD_UP: u16 = 0x0001;
-    const DPAD_DOWN: u16 = 0x0002;
-    const DPAD_LEFT: u16 = 0x0004;
-    const DPAD_RIGHT: u16 = 0x0008;
-    const BUTTON_A: u16 = 0x1000;
-    const BUTTON_B: u16 = 0x2000;
-    const MOUSE_SPEED: f32 = 1000.0;
-    const WHEEL_SPEED: f32 = 500.0;
-    const POLL_INTERVAL: Duration = Duration::from_millis(4);
-    const MAX_FRAME_TIME: f32 = 0.05;
-    const DPAD_KEYS: [(u16, &str); 4] = [
-        (DPAD_UP, "ArrowUp"),
-        (DPAD_DOWN, "ArrowDown"),
-        (DPAD_LEFT, "ArrowLeft"),
-        (DPAD_RIGHT, "ArrowRight"),
-    ];
-
-    enable_high_resolution_timer();
-
-    let mut previous_buttons = 0u16;
-    let mut accumulator_x = 0.0f32;
-    let mut accumulator_y = 0.0f32;
-    let mut accumulator_wheel = 0.0f32;
-    let mut last_tick = Instant::now();
-
-    loop {
-        let now = Instant::now();
-        let frame_time = now.duration_since(last_tick).as_secs_f32().min(MAX_FRAME_TIME);
-        last_tick = now;
-
-        let Some(get_state) = xinput_get_state() else {
-            thread::sleep(Duration::from_millis(500));
-            continue;
-        };
-        let mut state = XInputState::default();
-        let result = unsafe { get_state(0, &mut state) };
-        if result != 0 {
-            previous_buttons = 0;
-            accumulator_x = 0.0;
-            accumulator_y = 0.0;
-            accumulator_wheel = 0.0;
-            thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-
-        let pad = state.gamepad;
-        accumulator_x += normalize_stick(i32::from(pad.s_thumb_lx)) * MOUSE_SPEED * frame_time;
-        accumulator_y += normalize_stick(-i32::from(pad.s_thumb_ly)) * MOUSE_SPEED * frame_time;
-        let dx = accumulator_x.trunc() as i32;
-        let dy = accumulator_y.trunc() as i32;
-        if dx != 0 || dy != 0 {
-            move_cursor_by(dx, dy);
-            accumulator_x -= dx as f32;
-            accumulator_y -= dy as f32;
-        }
-
-        accumulator_wheel += normalize_stick(i32::from(pad.s_thumb_ry)) * WHEEL_SPEED * frame_time;
-        let wheel = accumulator_wheel.trunc() as i32;
-        if wheel != 0 {
-            send_mouse_event(MOUSEEVENTF_WHEEL, 0, 0, wheel);
-            accumulator_wheel -= wheel as f32;
-        }
-
-        for (mask, key) in DPAD_KEYS {
-            if pad.w_buttons & mask != 0 && previous_buttons & mask == 0 {
-                let _ = app.emit("gamepad-key", key);
-            }
-        }
-        if pad.w_buttons & BUTTON_A != 0 && previous_buttons & BUTTON_A == 0 {
-            if is_foreground_window_owned_by(std::process::id()) {
-                let _ = app.emit("gamepad-key", "Enter");
-            } else {
-                mouse_left_click();
-            }
-        }
-        if pad.w_buttons & BUTTON_B != 0 && previous_buttons & BUTTON_B == 0 {
-            mouse_right_click();
-        }
-
-        previous_buttons = pad.w_buttons;
-        thread::sleep(POLL_INTERVAL);
-    }
-}
-
-#[tauri::command]
-fn move_mouse(dx: i32, dy: i32) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        move_cursor_by(dx, dy);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (dx, dy);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn gamepad_left_click() -> Result<(), String> {
-    #[cfg(windows)]
-    mouse_left_click();
-    Ok(())
-}
-
-#[tauri::command]
-fn gamepad_right_click() -> Result<(), String> {
-    #[cfg(windows)]
-    mouse_right_click();
-    Ok(())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -538,11 +278,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(PlayerState::default())
         .setup(|app| {
-            start_remote_server(app.handle().clone());
+            remote::start_remote_server(app.handle().clone());
             #[cfg(windows)]
             {
                 let handle = app.handle().clone();
-                thread::spawn(move || poll_gamepads(handle));
+                std::thread::spawn(move || gamepad::poll_gamepads(handle));
             }
             Ok(())
         })
@@ -550,16 +290,13 @@ pub fn run() {
             open_with_player,
             send_player_command,
             launch_game,
-            get_game_icon,
+            get_game_icons,
             close_player,
             is_player_running,
             show_player_control,
             hide_player_control,
-            get_local_ip,
-            get_remote_qr,
-            move_mouse,
-            gamepad_left_click,
-            gamepad_right_click
+            remote::get_local_ip,
+            remote::get_remote_qr
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

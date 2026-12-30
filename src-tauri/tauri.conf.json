@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "titandesk",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "identifier": "dev",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -16,13 +16,13 @@
         "title": "TitanDesk",
         "width": 800,
         "height": 600,
-        "fullscreen": false,
-        "maximized": true,
+        "fullscreen": true,
+        "maximized": false,
         "resizable": true,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
         "windowEffects": {
-          "effects": ["hudWindow", "acrylic", "mica"],
+          "effects": ["mica"],
           "radius": 12
         }
       },
@@ -43,7 +43,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; media-src 'self' asset: https://asset.localhost;",
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https://asset.localhost data:; media-src 'self' asset: http://asset.localhost https://asset.localhost;",
       "assetProtocol": {
         "enable": true,
         "scope": ["**/*"]
